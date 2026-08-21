@@ -27,10 +27,11 @@ type cliOptions struct {
 	templates bool   // list templates
 	audit     bool   // report inheritance drift under each path
 	fix       bool   // with -audit: repair it (propagate)
+	json      bool   // -json: machine-readable output for -n, -effective, -audit
 }
 
 func (o cliOptions) nonInteractive() bool {
-	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates || o.audit
+	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates || o.audit || o.json
 }
 
 // resolveSet turns the -set argument into an ACL: "@NAME" loads a template,
@@ -96,6 +97,10 @@ func ttyProgress() (acl.Progress, func()) {
 
 // runCLI executes the non-interactive modes; it returns an exit status.
 func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
+	if o.json && (o.set != "" || o.chmod != "" || o.chown != "" || o.save != "" || o.templates || o.fix) {
+		fmt.Fprintln(os.Stderr, "facl: -json is only available with -n, -effective and -audit")
+		return 1
+	}
 	infos, err := acl.LoadMany(paths)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "facl:", err)
@@ -110,6 +115,7 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 	switch {
 	case o.audit:
 		status := 0
+		doc := jsonAuditDoc{FS: toJSONFS(props), Reports: []jsonAudit{}}
 		for _, fi := range targets {
 			prog, done := ttyProgress()
 			rep, err := acl.AuditProgress(fi, props, prog)
@@ -118,7 +124,11 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 				fmt.Fprintln(os.Stderr, "facl:", err)
 				return 1
 			}
-			printAudit(out, rep, props)
+			if o.json {
+				doc.Reports = append(doc.Reports, toJSONAudit(rep))
+			} else {
+				printAudit(out, rep, props)
+			}
 			if rep.Clean() {
 				continue
 			}
@@ -147,6 +157,12 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			fmt.Fprintf(out, "Fixed %d path(s).\n", len(rep.Plan.Changed()))
 			status = 0
 		}
+		if o.json {
+			if err := writeJSON(out, doc); err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+		}
 		return status
 	case o.templates:
 		ts, err := acl.ListTemplates()
@@ -173,6 +189,17 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "facl:", err)
 			return 1
+		}
+		if o.json {
+			doc := jsonEffectiveDoc{FS: toJSONFS(props), Files: []jsonEffective{}}
+			for _, fi := range targets {
+				doc.Files = append(doc.Files, toJSONEffective(fi, id, acl.OwnerImplied(fi.Path)))
+			}
+			if err := writeJSON(out, doc); err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			return 0
 		}
 		for _, fi := range targets {
 			printEffective(out, fi, id, acl.OwnerImplied(fi.Path))
@@ -254,6 +281,17 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		return 0
 	default:
 		// -n without -set: show what facl sees (ACLs and properties)
+		if o.json {
+			doc := jsonListing{FS: toJSONFS(props), Files: []jsonFile{}}
+			for _, fi := range targets {
+				doc.Files = append(doc.Files, toJSONFile(fi))
+			}
+			if err := writeJSON(out, doc); err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			return 0
+		}
 		fmt.Fprintf(out, "# %s\n", props)
 		for _, fi := range targets {
 			fmt.Fprintf(out, "# file: %s (%s, %04o, owner %s, group %s)\n", fi.Path, kind(fi), fi.Mode.Perm(), fi.Owner, fi.Group)

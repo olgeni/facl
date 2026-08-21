@@ -16,7 +16,7 @@ const version = "1.1.2"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n       facl [-n] -chown USER[:GROUP] [-R] path ... (change ownership)\n       facl -save NAME path | facl -templates       (templates; -set @NAME applies one)\n       facl -audit [-fix [-n|-y]] dir ...          (inheritance drift report / repair)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
+		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n       facl [-n] -chown USER[:GROUP] [-R] path ... (change ownership)\n       facl -save NAME path | facl -templates       (templates; -set @NAME applies one)\n       facl -audit [-fix [-n|-y]] dir ...          (inheritance drift report / repair)\n       facl -json [-n | -effective ID | -audit] path ...  (machine-readable output)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -34,6 +34,10 @@ func main() {
 	flag.StringVar(&o.chmod, "chmod", "", "non-interactive: print the ACL a chmod to MODE would leave behind")
 	flag.StringVar(&o.chown, "chown", "", "non-interactive: change ownership (USER, :GROUP or USER:GROUP), alone or with -set")
 	flag.BoolVar(&o.recursive, "R", false, "with -chown: also change the ownership of all descendants")
+	flag.BoolVar(&o.json, "json", false, "non-interactive: JSON output for -n (ACLs), -effective and -audit")
+	for _, w := range applyConfig(flag.CommandLine) {
+		fmt.Fprintln(os.Stderr, "facl: warning:", w)
+	}
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("facl", version)
