@@ -769,3 +769,51 @@ func TestYankPasteAndTemplates(t *testing.T) {
 	}
 	press(src, "esc")
 }
+
+func TestDriftAuditScreen(t *testing.T) {
+	m := testModel(t, true, "user:root:rwx:fd:allow,"+trivialDir)
+	// D on a modified ACL is refused
+	press(m, "down", "d", "D")
+	if m.scr != scrMain || !strings.Contains(m.status, "Apply or undo") {
+		t.Fatalf("scr=%v status=%q", m.scr, m.status)
+	}
+	press(m, "u")
+	// feed a report directly (the audit itself is kernel-tested in acl)
+	have, _ := acl.ParseACL("user:root:r:I:allow")
+	want, _ := acl.ParseACL("user:root:rwx:I:allow")
+	plan := &acl.Plan{Props: acl.ZFSDefaults, Steps: []acl.Step{{Path: "/tmp/x/f", Old: have, New: want, Edit: acl.Diff(have, want)}}}
+	rep := &acl.AuditReport{Root: "/tmp/x", Examined: 3, Plan: plan,
+		Drifts: []acl.Drift{{Path: "/tmp/x/f", Have: have, Want: want, Step: plan.Steps[0]},
+			{Path: "/tmp/x/g", IsDir: true, Have: want, Want: want, OrderOnly: true}}}
+	m.Update(auditMsg{rep: rep})
+	if m.scr != scrAudit {
+		t.Fatalf("scr = %v", m.scr)
+	}
+	v := m.View()
+	for _, s := range []string{"3 descendant(s) examined, 2 drifted (1 ordering only)", "/tmp/x/f", "has:", "should have:", "ordering only"} {
+		if !strings.Contains(v, s) {
+			t.Fatalf("audit view lacks %q:\n%s", s, v)
+		}
+	}
+	// enter → the fixing plan
+	press(m, "enter")
+	if m.scr != scrPlan || m.scope != acl.ScopePropagate || m.plan != plan {
+		t.Fatalf("after enter: scr=%v scope=%v", m.scr, m.scope)
+	}
+	press(m, "esc")
+	// a clean report: enter just goes back
+	m.Update(auditMsg{rep: &acl.AuditReport{Root: "/tmp/x", Examined: 2, Plan: &acl.Plan{}}})
+	if !strings.Contains(m.View(), "all inherited entries are as propagation") {
+		t.Fatal("clean summary missing")
+	}
+	press(m, "enter")
+	if m.scr != scrMain {
+		t.Fatalf("scr = %v", m.scr)
+	}
+	// files: D is a no-op with a hint
+	mf := testModel(t, false, "everyone@:r::allow")
+	press(mf, "D")
+	if mf.scr != scrMain || !strings.Contains(mf.status, "directory") {
+		t.Fatalf("file D: scr=%v status=%q", mf.scr, mf.status)
+	}
+}

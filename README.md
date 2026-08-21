@@ -32,6 +32,7 @@ go test ./...                     # unit tests + kernel-backed integration tests
 | `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
 | `y` / `p` | yank the ACL as edited / paste it — works across facl runs (see Templates) |
 | `Y` / `P` | save the ACL as a named template / pick a template to paste |
+| `D` | drift audit: which descendants no longer carry the inherited entries the tree would propagate; `enter` fixes |
 | `o` | change owner / group (optionally for all descendants); applied after the ACL changes |
 | `E` | effective access: what a user or group can do here (see below) |
 | `f` | with several paths: list the selection and which ACLs differ |
@@ -104,6 +105,7 @@ facl -chmod 750 path...                 # what chmod would leave behind
 facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
 facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
 facl -templates                         # list templates
+facl -audit [-fix [-n|-y]] dir...       # inheritance drift report (exit 3 if any) / repair
 ```
 
 `ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
@@ -122,6 +124,20 @@ saved template; `-save NAME path` and `-set @NAME` do the same from the CLI,
 comment header (where it came from, when), so `setfacl -b -M
 ~/.local/state/facl/NAME.acl PATH` works without facl at all. `FACL_STATE_DIR`
 overrides the directory.
+
+## Drift audit
+
+Inheritance only happens at creation time, so a tree drifts: someone runs
+`setfacl`/`chmod` on a file deep down (with `aclmode=discard` that wipes its
+inherited entries), files get copied or restored in, a parent's ACL is changed
+without propagating. `D` (or `facl -audit DIR`) walks the tree and lists every
+descendant whose inherited (`I`) entries are not what propagating the current
+ACLs down the tree would give — showing "has" vs "should have", and flagging
+pure ordering differences separately. `enter` (or `-audit -fix`) repairs it
+with the same propagate plan the apply flow uses: inherited entries rewritten,
+explicit entries kept. The CLI exits 3 when drift is found, so it can run from
+cron. Because it reuses the planning engine, the "should have" side follows the
+dataset's `aclinherit`/`aclmode` exactly.
 
 ## Ownership
 

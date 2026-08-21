@@ -626,3 +626,85 @@ func TestIntegrationChmodMatchesKernel(t *testing.T) {
 		os.Chmod(p, 0755)
 	}
 }
+
+// TestIntegrationAudit tampers with inherited entries and expects the
+// audit to find exactly that, and the propagate plan to fix it.
+func TestIntegrationAudit(t *testing.T) {
+	tmp := nfs4TempDir(t)
+	props := DetectProps(tmp)
+	root := filepath.Join(tmp, "root")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	setACL(t, root, "user:root:rwxp:fd:allow,group:daemon:r:f:deny,"+TrivialFromMode(0755).String())
+	sub := filepath.Join(root, "sub")
+	a := filepath.Join(root, "a")
+	b := filepath.Join(sub, "b")
+	c := filepath.Join(sub, "c")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{a, b, c} {
+		if err := os.WriteFile(f, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Symlink("a", filepath.Join(root, "lnk"))
+	load := func() *FileInfo {
+		fi, err := Load(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	// freshly created: clean
+	rep, err := Audit(load(), props)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Clean() || rep.Examined != 4 || len(rep.Skipped) != 1 {
+		t.Fatalf("fresh tree: %s (skipped %v, errors %v)", rep.Summary(), rep.Skipped, rep.Errors)
+	}
+	// tamper: drop an inherited entry on a, add a bogus inherited entry on b,
+	// put an explicit entry before the inherited ones on c (ordering only)
+	aACL := loadACL(t, a)
+	setACL(t, a, aACL[1:].String())
+	setACL(t, b, "user:daemon:r:I:allow,"+loadACL(t, b).String())
+	setACL(t, c, "user:daemon:r::allow,"+loadACL(t, c).String())
+	rep, err = Audit(load(), props)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Drifts) != 3 {
+		t.Fatalf("drifts = %d: %s", len(rep.Drifts), rep.Summary())
+	}
+	byPath := map[string]Drift{}
+	for _, d := range rep.Drifts {
+		byPath[d.Path] = d
+	}
+	if d := byPath[a]; d.OrderOnly || len(d.Have) != len(d.Want)-1 {
+		t.Errorf("a: %+v", d)
+	}
+	if d := byPath[b]; d.OrderOnly || len(d.Have) != len(d.Want)+1 {
+		t.Errorf("b: %+v", d)
+	}
+	if d := byPath[c]; !d.OrderOnly {
+		t.Errorf("c should be ordering only: %+v", d)
+	}
+	// fix: the plan restores inheritance, keeps explicit entries
+	if errs := rep.Plan.Execute(nil); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	rep, _ = Audit(load(), props)
+	if !rep.Clean() {
+		t.Fatalf("after fix: %s", rep.Summary())
+	}
+	cACL := loadACL(t, c)
+	if _, explicit := SplitInherited(cACL); !explicit.Equal(mustACL(t, "user:daemon:r::allow,"+TrivialFromMode(0644).String())) {
+		t.Fatalf("c explicit entries after fix: %s", explicit)
+	}
+	// a file root is refused
+	if _, err := Audit(&FileInfo{Path: a}, props); err == nil {
+		t.Fatal("audit of a file accepted")
+	}
+}

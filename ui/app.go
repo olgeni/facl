@@ -26,6 +26,7 @@ const (
 	scrEffective
 	scrFiles
 	scrChmod
+	scrAudit
 )
 
 type (
@@ -43,6 +44,10 @@ type (
 		files int
 	}
 	principalsMsg struct{ users, groups []acl.Principal }
+	auditMsg      struct {
+		rep *acl.AuditReport
+		err error
+	}
 )
 
 // Model is the root bubbletea model.
@@ -86,6 +91,8 @@ type Model struct {
 
 	chmodACL  acl.ACL // result of the last chmod preview
 	chmodMode os.FileMode
+
+	audit *acl.AuditReport
 
 	newUID, newGID int  // pending ownership change (-1 = keep)
 	chownRecursive bool // ...also for all descendants
@@ -239,6 +246,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case principalsMsg:
 		m.users, m.groups, m.principalsDone = msg.users, msg.groups, true
 		return m, nil
+	case auditMsg:
+		if msg.err != nil {
+			m.setError(msg.err.Error())
+			m.scr = scrMain
+			return m, nil
+		}
+		m.audit = msg.rep
+		m.vp.SetContent(m.auditText())
+		m.vp.GotoTop()
+		m.scr = scrAudit
+		return m, nil
 	case planBuiltMsg:
 		if msg.err != nil {
 			m.setError(msg.err.Error())
@@ -324,6 +342,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
+	case scrAudit:
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "esc", "q":
+				m.scr = scrMain
+				return m, nil
+			case "enter", "D":
+				if m.audit == nil || m.audit.Clean() {
+					m.scr = scrMain
+					return m, nil
+				}
+				m.scope = acl.ScopePropagate
+				m.plan = m.audit.Plan
+				m.vp.SetContent(m.planText())
+				m.vp.GotoTop()
+				m.scr = scrPlan
+				return m, nil
+			}
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
 	case scrChmod:
 		if k, ok := msg.(tea.KeyMsg); ok {
 			switch k.String() {
@@ -348,6 +388,54 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// auditText renders the drift report.
+func (m *Model) auditText() string {
+	r := m.audit
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s\n", styleLabel.Render("Root:"), r.Root)
+	fmt.Fprintf(&b, "%s %s\n", styleLabel.Render("Inheritance:"), m.props.String())
+	if r.Clean() {
+		b.WriteString(styleOK.Render("✓ "+r.Summary()) + "\n")
+	} else {
+		b.WriteString(styleWarn.Render("⚠ "+r.Summary()) + "\n")
+	}
+	if len(r.Skipped) > 0 {
+		fmt.Fprintf(&b, "%s\n", styleMuted.Render(fmt.Sprintf("%d symlink(s) skipped", len(r.Skipped))))
+	}
+	for _, e := range r.Errors {
+		b.WriteString(styleWarn.Render("warning: "+e.Error()) + "\n")
+	}
+	b.WriteString("\n")
+	for i, d := range r.Drifts {
+		kind := "file"
+		if d.IsDir {
+			kind = "dir"
+		}
+		what := "inherited entries differ"
+		if d.OrderOnly {
+			what = "ordering only (explicit entries placed before inherited ones)"
+		}
+		fmt.Fprintf(&b, "%s %s  %s\n", styleFocus.Render(fmt.Sprintf("[%d/%d]", i+1, len(r.Drifts))), fitLeft(d.Path, m.width-40), styleMuted.Render(kind+", "+what))
+		if !d.OrderOnly {
+			b.WriteString("      " + styleMuted.Render("has:") + "\n")
+			if len(d.Have) == 0 {
+				b.WriteString("          " + styleMuted.Render("(no inherited entries)") + "\n")
+			}
+			for _, e := range d.Have {
+				b.WriteString("          " + styleDeny.Render(e.String()) + "\n")
+			}
+			b.WriteString("      " + styleMuted.Render("should have:") + "\n")
+			for _, e := range d.Want {
+				b.WriteString("          " + styleAllow.Render(e.String()) + "\n")
+			}
+		}
+	}
+	if !r.Clean() {
+		b.WriteString("\n" + styleMuted.Render("enter: fix — propagate the current ACL (explicit entries on descendants are kept); esc: back") + "\n")
+	}
+	return b.String()
 }
 
 // saveTemplate stores the current (edited) ACL under name.
@@ -751,6 +839,22 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.askChmod()
 	case "o":
 		return m, m.pickOwner()
+	case "D":
+		if !m.info.IsDir {
+			m.setStatus("Drift audit only makes sense on a directory")
+			return m, nil
+		}
+		if m.aclModified() {
+			m.setStatus("Apply or undo the pending ACL changes first: the audit checks the tree against the ACL on disk")
+			return m, nil
+		}
+		m.scr = scrBusy
+		m.busyMsg = "Auditing inheritance under " + m.path + "…"
+		info, props := m.info, m.props
+		return m, func() tea.Msg {
+			rep, err := acl.Audit(info, props)
+			return auditMsg{rep, err}
+		}
 	case "y":
 		m.saveTemplate(acl.YankName)
 	case "Y":
@@ -1125,6 +1229,8 @@ func (m *Model) View() string {
 		return m.frame("Selected objects", m.vp.View(), helpLine("esc/f", "back", "↑↓", "scroll"))
 	case scrChmod:
 		return m.frame("chmod preview", m.vp.View(), helpLine("enter", "take as edit", "c", "another mode", "esc", "back"))
+	case scrAudit:
+		return m.frame("Inheritance drift audit", m.vp.View(), helpLine("enter", "fix (propagate)", "esc", "back", "↑↓", "scroll"))
 	case scrBusy:
 		return m.frame("Working", "\n  "+m.busyMsg+"\n", "")
 	}
@@ -1276,7 +1382,7 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	second := []string{"A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview"}
+	second := []string{"A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview", "D", "drift audit"}
 	if len(m.targets) > 1 {
 		second = append(second, "f", "selection")
 	}

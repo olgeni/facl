@@ -22,10 +22,12 @@ type cliOptions struct {
 	recursive bool   // -R: chown descendants too
 	save      string // save the first path's ACL as this template
 	templates bool   // list templates
+	audit     bool   // report inheritance drift under each path
+	fix       bool   // with -audit: repair it (propagate)
 }
 
 func (o cliOptions) nonInteractive() bool {
-	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates
+	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates || o.audit
 }
 
 // resolveSet turns the -set argument into an ACL: "@NAME" loads a template,
@@ -82,6 +84,44 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 	props := acl.DetectProps(paths[0])
 
 	switch {
+	case o.audit:
+		status := 0
+		for _, fi := range targets {
+			rep, err := acl.Audit(fi, props)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			printAudit(out, rep, props)
+			if rep.Clean() {
+				continue
+			}
+			status = 3
+			if !o.fix {
+				continue
+			}
+			printPlan(out, rep.Plan, acl.ScopePropagate, props, fi)
+			if o.dryRun {
+				continue
+			}
+			if !o.yes {
+				fmt.Fprintf(out, "Fix %d path(s)? [y/N] ", len(rep.Plan.Changed()))
+				line, _ := bufio.NewReader(in).ReadString('\n')
+				if s := strings.ToLower(strings.TrimSpace(line)); s != "y" && s != "yes" {
+					fmt.Fprintln(out, "Not applied.")
+					continue
+				}
+			}
+			if errs := rep.Plan.Execute(nil); len(errs) > 0 {
+				for _, e := range errs {
+					fmt.Fprintln(os.Stderr, "facl:", e)
+				}
+				return 1
+			}
+			fmt.Fprintf(out, "Fixed %d path(s).\n", len(rep.Plan.Changed()))
+			status = 0
+		}
+		return status
 	case o.templates:
 		ts, err := acl.ListTemplates()
 		if err != nil {
@@ -269,5 +309,33 @@ func printEffective(out io.Writer, fi *acl.FileInfo, id acl.Identity, implied ac
 			by = fmt.Sprintf("  (#%d %s)", r.Entry, fi.ACL[r.Entry].String())
 		}
 		fmt.Fprintf(out, "%s %c %-16s %-16s%s\n", mark, pi.Short, pi.Long, r.Verdict, by)
+	}
+}
+
+func printAudit(out io.Writer, r *acl.AuditReport, props acl.FSProps) {
+	fmt.Fprintf(out, "# audit: %s (%s)\n# %s\n", r.Root, props, r.Summary())
+	if len(r.Skipped) > 0 {
+		fmt.Fprintf(out, "# %d symlink(s) skipped\n", len(r.Skipped))
+	}
+	for _, e := range r.Errors {
+		fmt.Fprintf(out, "# warning: %v\n", e)
+	}
+	for _, d := range r.Drifts {
+		what := "inherited entries differ"
+		if d.OrderOnly {
+			what = "ordering only"
+		}
+		fmt.Fprintf(out, "%s: %s\n", d.Path, what)
+		if d.OrderOnly {
+			continue
+		}
+		fmt.Fprintln(out, "  has:")
+		for _, e := range d.Have {
+			fmt.Fprintf(out, "    %s\n", e.String())
+		}
+		fmt.Fprintln(out, "  should have:")
+		for _, e := range d.Want {
+			fmt.Fprintf(out, "    %s\n", e.String())
+		}
 	}
 }

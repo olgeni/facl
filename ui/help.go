@@ -20,6 +20,10 @@ Main screen
                  the register is ~/.local/state/facl/yank.acl, usable with
                  setfacl -b -M FILE from a shell)
   Y / P          save the ACL as a named template / pick a template to paste
+  D              drift audit (directories): list descendants whose inherited
+                 entries are not what propagation of the tree's ACLs would give
+                 (someone ran setfacl/chmod below, or the tree was copied in);
+                 enter on the report fixes it by propagating
   o              change owner and/or group (Windows "Owner: Change"); on a
                  directory you are asked whether to also change all descendants
   c              chmod preview: what chmod(2) to a given mode would leave of
