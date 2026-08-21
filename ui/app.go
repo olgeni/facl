@@ -28,8 +28,9 @@ const (
 
 type (
 	loadedMsg struct {
-		info *acl.FileInfo
-		err  error
+		info  *acl.FileInfo
+		props acl.FSProps
+		err   error
 	}
 	planBuiltMsg struct {
 		plan *acl.Plan
@@ -46,6 +47,7 @@ type (
 type Model struct {
 	path    string
 	info    *acl.FileInfo
+	props   acl.FSProps // inheritance semantics of the file system
 	cur     acl.ACL
 	history []acl.ACL
 	cursor  int
@@ -99,7 +101,11 @@ func (m *Model) load() tea.Cmd {
 	path := m.path
 	return func() tea.Msg {
 		info, err := acl.Load(path)
-		return loadedMsg{info, err}
+		var props acl.FSProps
+		if err == nil {
+			props = acl.DetectProps(path)
+		}
+		return loadedMsg{info, props, err}
 	}
 }
 
@@ -173,6 +179,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.info = msg.info
+		m.props = msg.props
 		m.cur = msg.info.ACL.Clone()
 		m.history = nil
 		m.clampCursor()
@@ -301,6 +308,7 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.editIndex = m.cursor
 		m.editor = newEditor(m.path, m.info.IsDir, m.cur[m.cursor], m.width, m.height)
+		m.editor.props = m.props
 		m.scr = scrEditor
 	case "a":
 		m.editIndex = -1
@@ -311,6 +319,7 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 			e.SetAppliesTo(acl.ThisFolderSubfoldersFiles)
 		}
 		m.editor = newEditor(m.path, m.info.IsDir, e, m.width, m.height)
+		m.editor.props = m.props
 		m.scr = scrEditor
 		return m, m.pickPrincipal()
 	case "d", "x", "delete":
@@ -599,9 +608,9 @@ func (m *Model) startApply() tea.Cmd {
 func (m *Model) buildPlan() tea.Cmd {
 	m.scr = scrBusy
 	m.busyMsg = "Computing changes…"
-	info, cur, scope := m.info, m.cur.Clone(), m.scope
+	info, cur, scope, props := m.info, m.cur.Clone(), m.scope, m.props
 	return func() tea.Msg {
-		p, err := acl.BuildPlan(info, cur, scope)
+		p, err := acl.BuildPlan(info, cur, scope, props)
 		return planBuiltMsg{p, err}
 	}
 }
@@ -637,6 +646,10 @@ func (m *Model) planText() string {
 	var b strings.Builder
 	changed := p.Changed()
 	fmt.Fprintf(&b, "%s\n", styleHeader.Render("Scope: "+m.scope.String()))
+	if m.scope != acl.ScopeThisOnly {
+		fmt.Fprintf(&b, "%s %s\n", styleLabel.Render("Inheritance:"), p.Props.String())
+		fmt.Fprintf(&b, "%s\n", styleMuted.Render("  "+p.Props.Describe()))
+	}
 	fmt.Fprintf(&b, "%d path(s) examined, %d to change, %d unchanged", len(p.Steps), len(changed), len(p.Steps)-len(changed))
 	if len(p.Skipped) > 0 {
 		fmt.Fprintf(&b, ", %d symlink(s) skipped", len(p.Skipped))
@@ -727,7 +740,8 @@ func (m *Model) mainView() string {
 	b.WriteString(styleLabel.Render(" Name:  ") + styleValue.Render(fitLeft(m.path, m.width-8-len(info))) +
 		styleMuted.Render(info) + "\n")
 	b.WriteString(styleLabel.Render(" Owner: ") + styleValue.Render(m.info.Owner) +
-		styleLabel.Render("   Group: ") + styleValue.Render(m.info.Group) + "\n\n")
+		styleLabel.Render("   Group: ") + styleValue.Render(m.info.Group) +
+		styleMuted.Render("   "+m.props.String()) + "\n\n")
 
 	hdr := " Permission entries"
 	if m.modified() {

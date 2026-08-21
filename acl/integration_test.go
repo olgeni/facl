@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -87,55 +88,96 @@ func TestIntegrationTrivialMatchesSetfaclB(t *testing.T) {
 
 func TestIntegrationInheritMatchesZFS(t *testing.T) {
 	root := nfs4TempDir(t)
-	// Permissions deliberately avoid write_acl/write_owner: ZFS's default
-	// aclinherit=restricted strips those from inherited allow entries.
+	props := DetectProps(root)
+	t.Logf("file system: %s", props)
+	if !props.ZFS {
+		t.Skip("not ZFS")
+	}
 	parents := []string{
 		"user:root:rwxp:fd:allow,group:wheel:r-x:di:allow,everyone@:w:fi:deny",
 		"user:root:r:fdn:allow,user:0:w:dn:allow,group:0:x:fn:allow",
 		"user:root:r:fdin:allow,group:wheel:r:fdi:deny,everyone@:r:d:allow,everyone@:w:fi:deny",
 		"user:root:r:fd:allow,user:root:r:fd:deny",
 		"group:daemon:rwxpDd:fdn:deny,user:root:rwxp:fdn:deny",
+		// write_acl/write_owner: stripped from inherited allow entries by
+		// aclinherit=restricted, kept on deny entries
+		"user:root:full_set:fd:allow,group:wheel:rwxpCo:f:allow,group:daemon:Co:fd:deny,user:root:Co:d:allow",
 	}
+	// children are created with odd modes too, so that the mode entries
+	// placed *before* the inherited ones (owner@/group@ deny) are exercised
+	childModes := []os.FileMode{0755, 0644, 0046, 0457, 0700, 0060}
+	oldMask := syscall.Umask(0)
+	defer syscall.Umask(oldMask)
 	for i, pa := range parents {
 		dir := filepath.Join(root, "p"+string(rune('a'+i)))
 		if err := os.Mkdir(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		trivial := TrivialFromMode(0755)
-		want := append(mustACL(t, pa), trivial...)
+		want := append(mustACL(t, pa), TrivialFromMode(0755)...)
 		setACL(t, dir, want.String())
-		got := loadACL(t, dir)
-		if !got.Equal(want) {
-			t.Fatalf("parent %d: setfacl gave %s, want %s", i, got, want)
+		parent := loadACL(t, dir)
+		if !parent.Equal(want) {
+			t.Fatalf("parent %d: setfacl gave %s, want %s", i, parent, want)
 		}
-		sub := filepath.Join(dir, "sub")
-		file := filepath.Join(dir, "file")
-		if err := os.Mkdir(sub, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte("x"), 0644); err != nil {
-			t.Fatal(err)
-		}
-		for _, c := range []struct {
-			path  string
-			isDir bool
-		}{{sub, true}, {file, false}} {
-			gotInh, _ := SplitInherited(loadACL(t, c.path))
-			wantInh := Inherit(got, c.isDir)
-			if !gotInh.Equal(wantInh) {
-				t.Errorf("parent %d (%s) child dir=%v:\n zfs  %s\n ours %s", i, pa, c.isDir, gotInh, wantInh)
+		for j, cm := range childModes {
+			sub := filepath.Join(dir, "sub"+string(rune('0'+j)))
+			file := filepath.Join(dir, "file"+string(rune('0'+j)))
+			if err := os.Mkdir(sub, cm); err != nil {
+				t.Fatal(err)
 			}
+			if fh, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY, cm); err != nil {
+				t.Fatal(err)
+			} else {
+				fh.Close()
+			}
+			for _, c := range []struct {
+				path  string
+				isDir bool
+			}{{sub, true}, {file, false}} {
+				fi, err := Load(c.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// ZFS recomputes the mode from the resulting ACL (zfs_mode_compute),
+				// so use the creation mode, not what stat reports now
+				wantACL := NewChildACL(parent, c.isDir, cm, props)
+				if !fi.ACL.Equal(wantACL) {
+					t.Errorf("parent %d (%s) child dir=%v mode %04o:\n zfs  %s\n ours %s", i, pa, c.isDir, uint32(cm), fi.ACL, wantACL)
+				}
+				gotInh, _ := SplitInherited(fi.ACL)
+				wantInh, _ := InheritEntries(parent, c.isDir, cm, props)
+				if !gotInh.Equal(wantInh) {
+					t.Errorf("parent %d (%s) child dir=%v inherited part:\n zfs  %s\n ours %s", i, pa, c.isDir, gotInh, wantInh)
+				}
+			}
+			os.Chmod(sub, 0755)
 		}
 		// grandchild: inheritance chains through the subdir's own ACL
+		sub := filepath.Join(dir, "sub0")
 		deep := filepath.Join(sub, "deep")
 		if err := os.Mkdir(deep, 0755); err != nil {
 			t.Fatal(err)
 		}
-		gotInh, _ := SplitInherited(loadACL(t, deep))
-		wantInh := Inherit(loadACL(t, sub), true)
-		if !gotInh.Equal(wantInh) {
-			t.Errorf("parent %d grandchild:\n zfs  %s\n ours %s", i, gotInh, wantInh)
+		if got, want := loadACL(t, deep), NewChildACL(loadACL(t, sub), true, 0755|os.ModeDir, props); !got.Equal(want) {
+			t.Errorf("parent %d grandchild:\n zfs  %s\n ours %s", i, got, want)
 		}
+	}
+}
+
+func TestIntegrationDetectProps(t *testing.T) {
+	dir := nfs4TempDir(t)
+	p := DetectProps(dir)
+	if !p.ZFS {
+		t.Skipf("%s is not ZFS", dir)
+	}
+	if _, ok := inheritNames[p.Inherit]; !ok || p.Inherit == InheritGeneric {
+		t.Fatalf("bad inherit mode %v", p.Inherit)
+	}
+	if _, ok := aclModeNames[p.Mode]; !ok {
+		t.Fatalf("bad acl mode %v", p.Mode)
+	}
+	if np := DetectProps(filepath.Join(dir, "no-such-file")); np.ZFS {
+		t.Fatalf("missing path detected as ZFS: %v", np)
 	}
 }
 
@@ -217,7 +259,7 @@ func TestIntegrationPlanPropagate(t *testing.T) {
 		t.Fatal(err)
 	}
 	newACL := append(mustACL(t, "user:root:rwxp:fd:allow,everyone@:w:fi:deny"), rootInfo.ACL...)
-	plan, err := BuildPlan(rootInfo, newACL, ScopePropagate)
+	plan, err := BuildPlan(rootInfo, newACL, ScopePropagate, DetectProps(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +298,7 @@ func TestIntegrationPlanPropagate(t *testing.T) {
 	}
 	// idempotent: a second plan has nothing to do
 	rootInfo, _ = Load(root)
-	plan2, err := BuildPlan(rootInfo, rootInfo.ACL, ScopePropagate)
+	plan2, err := BuildPlan(rootInfo, rootInfo.ACL, ScopePropagate, DetectProps(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +322,7 @@ func TestIntegrationPlanReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	newACL := append(mustACL(t, "user:root:rwxp:fd:allow"), rootInfo.ACL...)
-	plan, err := BuildPlan(rootInfo, newACL, ScopeReplace)
+	plan, err := BuildPlan(rootInfo, newACL, ScopeReplace, DetectProps(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +351,7 @@ func TestIntegrationPlanReplace(t *testing.T) {
 
 	// Replace with nothing inheritable: children fall back to trivial ACLs
 	rootInfo, _ = Load(root)
-	plan, err = BuildPlan(rootInfo, TrivialFromMode(0755), ScopeReplace)
+	plan, err = BuildPlan(rootInfo, TrivialFromMode(0755), ScopeReplace, DetectProps(root))
 	if err != nil {
 		t.Fatal(err)
 	}

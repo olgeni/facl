@@ -56,7 +56,7 @@ func testModel(t *testing.T, isDir bool, entries string) *Model {
 	if isDir {
 		mode = 0755
 	}
-	m.Update(loadedMsg{info: &acl.FileInfo{Path: "/tmp/x", Owner: "olgeni", Group: "olgeni", Mode: fsMode(mode, isDir), IsDir: isDir, ACL: a}})
+	m.Update(loadedMsg{info: &acl.FileInfo{Path: "/tmp/x", Owner: "olgeni", Group: "olgeni", Mode: fsMode(mode, isDir), IsDir: isDir, ACL: a}, props: acl.ZFSDefaults})
 	m.Update(principalsMsg{users: []acl.Principal{{Tag: acl.TagUser, Name: "root", ID: 0}}, groups: []acl.Principal{{Tag: acl.TagGroup, Name: "wheel", ID: 0}}})
 	return m
 }

@@ -45,6 +45,13 @@ Apply scopes (directories)
                          on descendants are dropped (Windows "Replace all
                          child object permission entries").
   Symlinks inside the tree are never followed or modified.
+  What children inherit follows the file system: on ZFS the dataset's
+  aclinherit (restricted strips write_acl/write_owner from inherited allow
+  entries; passthrough keeps everything; noallow/discard) and aclmode
+  properties are read with zfs(8) and shown in the header; on UFS with
+  nfsv4acls the generic kernel rules apply (owner@/group@/everyone@ are not
+  inherited, write bits are stripped). The entry editor warns when an entry
+  will not be inherited as written.
 
 Everything is applied with setfacl -x/-a edits computed by diffing the old
 and new ACL, so each file is rewritten atomically and exactly as previewed.

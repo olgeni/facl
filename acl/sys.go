@@ -138,3 +138,37 @@ func OwnerImplied(path string) Perm {
 	}
 	return OwnerImpliedGeneric
 }
+
+// ZFSCmd is the zfs(8) command used to read dataset properties.
+var ZFSCmd = "zfs"
+
+// DetectProps finds out how the file system holding path inherits ACLs:
+// UFS semantics for non-ZFS file systems, otherwise the dataset's
+// aclinherit/aclmode properties (ZFS defaults if zfs(8) cannot be asked).
+func DetectProps(path string) FSProps {
+	if !IsZFS(path) {
+		return UFS
+	}
+	p := ZFSDefaults
+	out, err := exec.Command(ZFSCmd, "get", "-H", "-o", "property,value", "aclinherit,aclmode", path).Output()
+	if err != nil {
+		return p
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		switch f[0] {
+		case "aclinherit":
+			if m, err := ParseInheritMode(f[1]); err == nil {
+				p.Inherit = m
+			}
+		case "aclmode":
+			if m, err := ParseACLMode(f[1]); err == nil {
+				p.Mode = m
+			}
+		}
+	}
+	return p
+}

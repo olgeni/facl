@@ -39,6 +39,7 @@ type editorRow struct {
 
 // editor is the Windows-style "Permission Entry" dialog.
 type editor struct {
+	props  acl.FSProps
 	path   string
 	isDir  bool
 	entry  acl.Entry
@@ -51,6 +52,8 @@ type editor struct {
 }
 
 func newEditor(path string, isDir bool, e acl.Entry, width, height int) *editor {
+	// props (inheritance semantics of the file system) may be set by the
+	// caller to get advice about what children will actually inherit.
 	ed := &editor{path: path, isDir: isDir, entry: e, width: width, height: height, col: 1}
 	ed.rows = append(ed.rows, editorRow{kind: rowPrincipal}, editorRow{kind: rowType})
 	if isDir {
@@ -294,6 +297,9 @@ func (ed *editor) View() string {
 	if ed.isDir {
 		b.WriteString(mark(focus(rowApplies)) + label("Applies to:") + "◂ " + styleValue.Render(ed.entry.AppliesTo().String()) + " ▸" +
 			styleMuted.Render("  flags: "+ed.entry.Flags.Short()) + "\n")
+		if note := ed.inheritNote(); note != "" {
+			b.WriteString("              " + styleWarn.Render(fit(note, ed.width-15)) + "\n")
+		}
 		b.WriteString(mark(focus(rowNoPropagate)) + label("") + checkbox(ed.entry.Flags&acl.NoPropagate != 0) +
 			" " + noPropagateLabel(ed.width) + styleMuted.Render(" (no_propagate)") + "\n")
 	}
@@ -360,4 +366,27 @@ func noPropagateLabel(width int) string {
 		return "Only apply within this container"
 	}
 	return "Only apply these permissions to objects and/or containers within this container"
+}
+
+// inheritNote warns when the file system will not inherit the entry as
+// written (aclinherit=restricted strips write_acl/write_owner; UFS never
+// inherits owner@/group@/everyone@ entries).
+func (ed *editor) inheritNote() string {
+	e := ed.entry
+	if !ed.isDir || e.Flags&(acl.FileInherit|acl.DirInherit) == 0 {
+		return ""
+	}
+	switch {
+	case !ed.props.ZFS && ed.props.Inherit == acl.InheritGeneric && !e.Tag.HasQualifier():
+		return "⚠ UFS does not inherit owner@/group@/everyone@ entries: children will not get this entry"
+	case !ed.props.ZFS && ed.props.Inherit == acl.InheritGeneric && !e.Deny && e.Perms&(acl.WriteACL|acl.WriteOwner|acl.WriteAttributes|acl.WriteXattr) != 0:
+		return "⚠ UFS strips write_acl/write_owner/write_attributes/write_xattr from inherited allow entries"
+	case ed.props.ZFS && ed.props.Inherit == acl.InheritRestricted && !e.Deny && e.Perms&(acl.WriteACL|acl.WriteOwner) != 0:
+		return "⚠ aclinherit=restricted: children will inherit this entry without write_acl/write_owner"
+	case ed.props.ZFS && ed.props.Inherit == acl.InheritNoAllow && !e.Deny:
+		return "⚠ aclinherit=noallow: allow entries are not inherited"
+	case ed.props.ZFS && ed.props.Inherit == acl.InheritDiscard:
+		return "⚠ aclinherit=discard: nothing is inherited on this file system"
+	}
+	return ""
 }

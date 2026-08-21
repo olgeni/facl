@@ -75,6 +75,19 @@ tests.
   trivial entries for its own mode (like Windows "Replace all child object
   permission entries").
 
+What descendants inherit follows the file system's rules, not an idealised
+NFSv4: on ZFS the dataset's `aclinherit` (`restricted` — the default — strips
+write_acl/write_owner from inherited allow entries; `passthrough`,
+`passthrough-x`, `noallow`, `discard`) and `aclmode` (`groupmask` trimming,
+`restricted`) properties are read with `zfs get` and shown in the header and in
+the apply preview; on UFS with `nfsv4acls` the generic kernel rules apply
+(`acl_nfs4_inherit_entries`: owner@/group@/everyone@ are not inherited, write
+bits are stripped and masked by the group mode). Freshly created children are
+modelled exactly like `zfs_acl_chmod()` lays them out: mode deny entries,
+then inherited entries, then the mode allow entries. The entry editor warns
+when an entry will not be inherited as written (e.g. write_acl under
+`restricted`).
+
 Each file is changed with a single `setfacl -x … -a … -` invocation (paths
 on stdin), computed as a minimal diff against the current ACL, so the
 replacement is atomic per file and the preview shows exactly what will run.
@@ -82,12 +95,14 @@ replacement is atomic per file and the preview shows exactly what will run.
 ## Tests
 
 * `acl` package: parsing round-trips/goldens, trivial-ACL-from-mode goldens,
-  inheritance goldens, diff scripts (incl. 2000 randomized apply checks),
-  validation, planning.
+  inheritance goldens for every aclinherit/aclmode combination and UFS, child
+  ACL layout, diff scripts (incl. 2000 randomized apply checks), validation,
+  planning.
 * `acl` integration tests (skipped unless the temp dir is on an NFSv4 file
   system and `setfacl` exists): trivial ACL == `setfacl -b` for 21 modes;
-  inheritance == what ZFS actually gives new children (including
-  grandchildren); diff scripts apply exactly; propagate/replace plans are
+  inheritance == what ZFS actually gives new children for 6 parent shapes ×
+  6 creation modes × file/dir (including grandchildren and
+  `aclinherit=restricted` stripping), using the dataset's real properties; diff scripts apply exactly; propagate/replace plans are
   correct and idempotent; symlinks are skipped; effective access for the
   current user agrees with `access(2)` for a set of allow/deny shapes.
 * `ui` package: drives the bubbletea model with synthetic key presses

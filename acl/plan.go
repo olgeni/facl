@@ -52,6 +52,7 @@ func (s Step) Args() []string { return s.Edit.Args() }
 
 // Plan is the full set of per-path changes for an apply operation.
 type Plan struct {
+	Props   FSProps // inheritance semantics used for descendants
 	Steps   []Step
 	Skipped []string // symlinks etc. that were not touched
 	Errors  []error  // non-fatal problems encountered while reading
@@ -93,13 +94,14 @@ func (p *Plan) Groups() []Group {
 }
 
 // BuildPlan computes the steps needed to set newACL on root (and, depending
-// on scope, on its descendants). The walk does not follow symbolic links;
-// symlinks found inside the tree are listed in Plan.Skipped.
-func BuildPlan(root *FileInfo, newACL ACL, scope Scope) (*Plan, error) {
+// on scope, on its descendants, using the inheritance semantics in props).
+// The walk does not follow symbolic links; symlinks found inside the tree
+// are listed in Plan.Skipped.
+func BuildPlan(root *FileInfo, newACL ACL, scope Scope, props FSProps) (*Plan, error) {
 	if err := newACL.Validate(root.IsDir); err != nil {
 		return nil, err
 	}
-	p := &Plan{}
+	p := &Plan{Props: props}
 	p.Steps = append(p.Steps, Step{Path: root.Path, Old: root.ACL, New: newACL, Edit: Diff(root.ACL, newACL)})
 	if scope == ScopeThisOnly || !root.IsDir {
 		return p, nil
@@ -130,14 +132,14 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 		return
 	}
 	for _, fi := range infos {
-		inherited := Inherit(dirACL, fi.IsDir)
 		var final ACL
 		switch scope {
 		case ScopePropagate:
+			inherited, _ := InheritEntries(dirACL, fi.IsDir, fi.Mode, p.Props)
 			_, explicit := SplitInherited(fi.ACL)
 			final = append(inherited, explicit...)
 		case ScopeReplace:
-			final = append(inherited, TrivialFromMode(fi.Mode)...)
+			final = NewChildACL(dirACL, fi.IsDir, fi.Mode, p.Props)
 		}
 		if len(final) == 0 {
 			// cannot set an empty ACL; fall back to the trivial one
