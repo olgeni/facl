@@ -436,3 +436,16 @@ func TestCommandLine(t *testing.T) {
 		t.Errorf("ShellQuote = %q", ShellQuote("it's"))
 	}
 }
+
+func TestParseEntryAuditAlarm(t *testing.T) {
+	for _, s := range []string{"owner@:r:S:audit", "group:wheel:w:F:alarm", "everyone@:r::audit"} {
+		_, err := ParseEntry(s)
+		if err == nil || !strings.Contains(err.Error(), "not supported by the FreeBSD kernel") {
+			t.Errorf("ParseEntry(%q) = %v, want kernel-unsupported error", s, err)
+		}
+	}
+	// the S/F audit flag columns printed by getfacl are still tolerated on allow/deny
+	if e, err := ParseEntry("owner@:r:---S---:allow"); err != nil || e.Flags != 0 {
+		t.Errorf("S flag column: %+v %v", e, err)
+	}
+}

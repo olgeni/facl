@@ -104,6 +104,15 @@ facl -chmod 750 path...                 # what chmod would leave behind
 `-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
 shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
 
+## Audit and alarm entries
+
+NFSv4 also defines `audit` and `alarm` ACE types (with the `S`/`F` "successful
+/ failed access" flags that `getfacl` prints as empty columns). The FreeBSD
+kernel refuses to store them (`acl_nfs4_check()`: "Disallow
+ACL_ENTRY_TYPE_AUDIT and ACL_ENTRY_TYPE_ALARM for now", `acl_set_file` fails
+with EINVAL), so facl parses them only to report that clearly; ZFS's access
+check would otherwise even treat them like allow entries.
+
 ## Several paths
 
 `facl a b c…` loads the ACL of the first path and applies the edited ACL to

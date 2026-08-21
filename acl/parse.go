@@ -197,13 +197,21 @@ func ParseEntry(line string) (Entry, error) {
 	case "allow":
 	case "deny":
 		e.Deny = true
+	case "audit", "alarm":
+		// NFSv4 defines them, setfacl(1) parses them, but the FreeBSD kernel
+		// refuses them: acl_nfs4_check() in sys/kern/subr_acl_nfs4.c says
+		// "Disallow ACL_ENTRY_TYPE_AUDIT and ACL_ENTRY_TYPE_ALARM for now"
+		// (acl_set_file fails with EINVAL), so facl does not model them.
+		return Entry{}, fmt.Errorf("entry %q: %s entries are not supported by the FreeBSD kernel (acl_set_file returns EINVAL); only allow and deny can be stored", line, typ)
 	default:
 		return Entry{}, fmt.Errorf("entry %q: unknown type %q (POSIX.1e ACL?)", line, typ)
 	}
 	return e, nil
 }
 
-func isType(s string) bool { return s == "allow" || s == "deny" }
+func isType(s string) bool {
+	return s == "allow" || s == "deny" || s == "audit" || s == "alarm"
+}
 
 // ParseACL parses a comma- or newline-separated list of entries.
 func ParseACL(s string) (ACL, error) {
