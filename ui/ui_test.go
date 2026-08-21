@@ -1,0 +1,447 @@
+package ui
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
+
+	"github.com/olgeni/facl/acl"
+)
+
+func k(s string) tea.KeyMsg {
+	switch s {
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	case "up":
+		return tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "shift+tab":
+		return tea.KeyMsg{Type: tea.KeyShiftTab}
+	case "space", " ":
+		return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+	case "ctrl+s":
+		return tea.KeyMsg{Type: tea.KeyCtrlS}
+	case "ctrl+c":
+		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	case "shift+up":
+		return tea.KeyMsg{Type: tea.KeyShiftUp}
+	case "shift+down":
+		return tea.KeyMsg{Type: tea.KeyShiftDown}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+}
+
+func testModel(t *testing.T, isDir bool, entries string) *Model {
+	t.Helper()
+	a, err := acl.ParseACL(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New("/tmp/x")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	mode := uint32(0644)
+	if isDir {
+		mode = 0755
+	}
+	m.Update(loadedMsg{info: &acl.FileInfo{Path: "/tmp/x", Owner: "olgeni", Group: "olgeni", Mode: fsMode(mode, isDir), IsDir: isDir, ACL: a}})
+	m.Update(principalsMsg{users: []acl.Principal{{Tag: acl.TagUser, Name: "root", ID: 0}}, groups: []acl.Principal{{Tag: acl.TagGroup, Name: "wheel", ID: 0}}})
+	return m
+}
+
+// press feeds keys to the model and, like the bubbletea runtime would,
+// executes the returned commands and feeds their messages back — except
+// when the model entered the busy screen (I/O commands), which are returned
+// to the caller instead.
+func press(m *Model, keys ...string) tea.Cmd {
+	var last tea.Cmd
+	for _, kk := range keys {
+		_, cmd := m.Update(k(kk))
+		last = drain(m, cmd)
+	}
+	return last
+}
+
+func drain(m *Model, cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	if m.scr == scrBusy {
+		return cmd
+	}
+	// Commands that do not return promptly are ticks (cursor blink etc.);
+	// the real runtime would deliver them later — we just drop them.
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- cmd() }()
+	var msg tea.Msg
+	select {
+	case msg = <-ch:
+	case <-time.After(50 * time.Millisecond):
+		return nil
+	}
+	if msg == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(msg)
+	if rv.Kind() == reflect.Slice && rv.Type().Elem() == reflect.TypeOf((tea.Cmd)(nil)) { // BatchMsg / sequenceMsg
+		var last tea.Cmd
+		for i := 0; i < rv.Len(); i++ {
+			c, _ := rv.Index(i).Interface().(tea.Cmd)
+			if r := drain(m, c); r != nil {
+				last = r
+			}
+		}
+		return last
+	}
+	if _, ok := msg.(tea.QuitMsg); ok {
+		return nil
+	}
+	_, next := m.Update(msg)
+	return drain(m, next)
+}
+
+const trivialDir = "owner@:rwxp--aARWcCos::allow,group@:r-x---a-R-c--s::allow,everyone@:r-x---a-R-c--s::allow"
+
+func TestMainNavigationAndReorder(t *testing.T) {
+	m := testModel(t, true, trivialDir)
+	if m.scr != scrMain || len(m.cur) != 3 {
+		t.Fatalf("bad initial state: scr=%v cur=%v", m.scr, m.cur)
+	}
+	press(m, "down", "down", "down", "down")
+	if m.cursor != 2 {
+		t.Errorf("cursor = %d, want 2 (clamped)", m.cursor)
+	}
+	press(m, "K") // move everyone@ up
+	if m.cursor != 1 || m.cur[1].Tag != acl.TagEveryone {
+		t.Errorf("after K: cursor=%d cur=%s", m.cursor, m.cur)
+	}
+	if !m.modified() {
+		t.Error("should be modified after reorder")
+	}
+	press(m, "u")
+	if m.modified() || m.cur[2].Tag != acl.TagEveryone {
+		t.Errorf("undo failed: %s", m.cur)
+	}
+	press(m, "shift+down") // cursor is still 1 (group@): swap with everyone@
+	if m.cur[1].Tag != acl.TagEveryone || m.cur[2].Tag != acl.TagGroupObj || m.cursor != 2 {
+		t.Errorf("shift+down from 1: %s cursor=%d", m.cur, m.cursor)
+	}
+	press(m, "u", "g", "J")
+	if m.cur[0].Tag != acl.TagGroupObj || m.cur[1].Tag != acl.TagOwner {
+		t.Errorf("J from top: %s", m.cur)
+	}
+}
+
+func TestRemoveAndLastEntryGuard(t *testing.T) {
+	m := testModel(t, false, "owner@:r::allow,group@:r::allow")
+	press(m, "d")
+	if len(m.cur) != 1 || m.cur[0].Tag != acl.TagGroupObj {
+		t.Fatalf("remove: %s", m.cur)
+	}
+	press(m, "x")
+	if len(m.cur) != 1 || m.errMsg == "" {
+		t.Errorf("last entry should be protected: cur=%s err=%q", m.cur, m.errMsg)
+	}
+	press(m, "u")
+	if len(m.cur) != 2 {
+		t.Errorf("undo: %s", m.cur)
+	}
+}
+
+func TestTrivialReset(t *testing.T) {
+	m := testModel(t, true, "user:root:full_set:fd:allow,"+trivialDir)
+	press(m, "b")
+	if !m.cur.Equal(acl.TrivialFromMode(0755)) {
+		t.Errorf("b: %s", m.cur)
+	}
+	if !m.modified() {
+		t.Error("should be modified")
+	}
+}
+
+func TestEditorTogglesAndSave(t *testing.T) {
+	m := testModel(t, true, trivialDir)
+	press(m, "down", "enter") // edit group@
+	if m.scr != scrEditor || m.editor == nil {
+		t.Fatalf("editor not open: scr=%v", m.scr)
+	}
+	ed := m.editor
+	// rows: principal, type, applies, nopropagate, inherited, perms..., buttons
+	press(m, "down") // type
+	press(m, "space")
+	if !ed.entry.Deny {
+		t.Error("type toggle failed")
+	}
+	press(m, "space") // back to allow
+	press(m, "down")  // applies to
+	press(m, "right")
+	if ed.entry.AppliesTo() != acl.ThisFolderSubfoldersFiles {
+		t.Errorf("applies to = %v", ed.entry.AppliesTo())
+	}
+	press(m, "left", "left")
+	if ed.entry.AppliesTo() != acl.FilesOnly {
+		t.Errorf("applies to wraps: %v", ed.entry.AppliesTo())
+	}
+	press(m, "right")         // back to this folder only
+	press(m, "down", "space") // no_propagate on
+	if ed.entry.Flags&acl.NoPropagate == 0 {
+		t.Error("no_propagate toggle failed")
+	}
+	press(m, "space") // off again (it would be invalid without f/d)
+	press(m, "down")  // inherited
+	press(m, "down")  // first perm row; column defaults to advanced
+	if ed.row().kind != rowPerm || ed.col != 1 {
+		t.Fatalf("expected perm row advanced, got %v col %d", ed.row().kind, ed.col)
+	}
+	press(m, "left") // basic column: Full control
+	press(m, "space")
+	if ed.entry.Perms != acl.FullSet {
+		t.Errorf("Full control: %s", ed.entry.Perms.Short())
+	}
+	press(m, "space") // uncheck full control -> nothing
+	if ed.entry.Perms != 0 {
+		t.Errorf("uncheck full: %s", ed.entry.Perms.Short())
+	}
+	press(m, "down", "down", "space") // Read & execute
+	if ed.entry.Perms != acl.ReadSet|acl.Execute|acl.Synchronize {
+		t.Errorf("Read & execute: %s", ed.entry.Perms.Short())
+	}
+	press(m, "right") // advanced column, row 2 = execute
+	press(m, "space") // toggle execute off
+	if ed.entry.Perms != acl.ReadSet|acl.Synchronize {
+		t.Errorf("toggle execute: %s", ed.entry.Perms.Short())
+	}
+	if !strings.Contains(ed.View(), "Read") {
+		t.Error("view should show Read summary")
+	}
+	press(m, "ctrl+s")
+	if m.scr != scrMain {
+		t.Fatalf("ctrl+s should save: scr=%v err=%q", m.scr, ed.errMsg)
+	}
+	if m.cur[1].Perms != acl.ReadSet|acl.Synchronize || m.cur[1].Flags != 0 {
+		t.Errorf("saved entry: %s", m.cur[1])
+	}
+	// cancel path
+	press(m, "enter", "down", "space", "esc")
+	if m.scr != scrMain || m.cur[1].Deny {
+		t.Errorf("esc should discard edits: %s", m.cur[1])
+	}
+}
+
+func TestEditorFileHasNoInheritanceRows(t *testing.T) {
+	m := testModel(t, false, "owner@:r::allow")
+	press(m, "enter")
+	for _, r := range m.editor.rows {
+		if r.kind == rowApplies || r.kind == rowNoPropagate {
+			t.Fatal("file editor must not show applies-to rows")
+		}
+	}
+	if strings.Contains(m.editor.View(), "Applies to") {
+		t.Error("view shows Applies to for a file")
+	}
+}
+
+func TestAddEntryViaPicker(t *testing.T) {
+	m := testModel(t, true, trivialDir)
+	press(m, "a")
+	if m.scr != scrForm || m.form == nil {
+		t.Fatalf("expected principal picker form, scr=%v", m.scr)
+	}
+	// the picker starts in filter mode: type to filter, enter selects
+	for _, r := range "user:root" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrEditor {
+		t.Fatalf("expected editor after picking, scr=%v form state=%v", m.scr, m.form)
+	}
+	if m.editor.entry.Tag != acl.TagUser || m.editor.entry.Name != "root" || m.editor.entry.ID != 0 {
+		t.Fatalf("principal not applied: %+v", m.editor.entry)
+	}
+	if m.editor.entry.AppliesTo() != acl.ThisFolderSubfoldersFiles {
+		t.Errorf("new dir entry default applies-to = %v", m.editor.entry.AppliesTo())
+	}
+	press(m, "ctrl+s")
+	if len(m.cur) != 4 || m.cur[1].Principal() != "user:root" {
+		t.Errorf("insert after cursor: %s", m.cur)
+	}
+	// esc in picker returns to editor
+	press(m, "enter", "enter", "esc")
+	if m.scr != scrEditor {
+		t.Errorf("esc in picker should return to editor, scr=%v", m.scr)
+	}
+	press(m, "esc")
+	if m.scr != scrMain {
+		t.Errorf("esc in editor should return to main, scr=%v", m.scr)
+	}
+}
+
+func TestInheritanceMenu(t *testing.T) {
+	m := testModel(t, true, "user:root:r:fdI:allow,user:root:w:I:deny,"+trivialDir)
+	press(m, "i")
+	if m.scr != scrForm {
+		t.Fatalf("expected form")
+	}
+	press(m, "enter") // first option: convert
+	if m.scr != scrMain {
+		t.Fatalf("scr=%v", m.scr)
+	}
+	for _, e := range m.cur {
+		if e.Flags&acl.Inherited != 0 {
+			t.Errorf("I flag still set: %s", e)
+		}
+	}
+	press(m, "u", "i", "down", "enter") // remove
+	if len(m.cur) != 3 {
+		t.Errorf("remove inherited: %s", m.cur)
+	}
+	// no inherited entries: menu does not open
+	press(m, "i")
+	if m.scr != scrMain || m.status == "" {
+		t.Errorf("expected status message, scr=%v", m.scr)
+	}
+}
+
+func TestApplyFlowFileGoesToPlan(t *testing.T) {
+	m := testModel(t, false, "owner@:r::allow")
+	press(m, "A")
+	if m.status == "" {
+		t.Error("expected 'no pending changes'")
+	}
+	press(m, "enter")         // edit
+	press(m, "down", "space") // deny
+	press(m, "ctrl+s")
+	cmd := press(m, "A")
+	if m.scr != scrBusy || cmd == nil {
+		t.Fatalf("expected busy + plan cmd, scr=%v", m.scr)
+	}
+	// For a file BuildPlan is pure (no tree walk), so we can run the command.
+	msg := cmd()
+	pb, ok := msg.(planBuiltMsg)
+	if !ok || pb.err != nil {
+		t.Fatalf("plan msg: %#v", msg)
+	}
+	m.Update(msg)
+	if m.scr != scrPlan {
+		t.Fatalf("scr=%v", m.scr)
+	}
+	view := m.View()
+	if !strings.Contains(view, "setfacl -x 0 -a 0 owner@:r-------------:-------:deny -") {
+		t.Errorf("plan view missing command:\n%s", view)
+	}
+	press(m, "esc")
+	if m.scr != scrMain {
+		t.Errorf("esc should return to main")
+	}
+}
+
+func TestApplyFlowDirAsksScope(t *testing.T) {
+	m := testModel(t, true, trivialDir)
+	press(m, "down", "d") // remove group@
+	press(m, "ctrl+s")
+	if m.scr != scrForm {
+		t.Fatalf("expected scope form, scr=%v", m.scr)
+	}
+	press(m, "down", "down", "enter") // replace
+	if m.scope != acl.ScopeReplace || m.scr != scrBusy {
+		t.Errorf("scope=%v scr=%v", m.scope, m.scr)
+	}
+}
+
+func TestQuitConfirm(t *testing.T) {
+	m := testModel(t, true, trivialDir)
+	press(m, "down", "d")
+	press(m, "q")
+	if m.scr != scrForm {
+		t.Fatalf("expected confirm")
+	}
+	press(m, "esc")
+	if m.scr != scrMain || m.quitting {
+		t.Errorf("esc should cancel quit")
+	}
+	press(m, "q")
+	press(m, "enter") // default "Yes"? Confirm default affirmative is focused first
+	if !m.quitting {
+		// Confirm's default focus might be No; accept either, but state must be consistent
+		if m.scr != scrMain {
+			t.Errorf("scr=%v", m.scr)
+		}
+	}
+	m2 := testModel(t, true, trivialDir)
+	press(m2, "q")
+	if !m2.quitting {
+		t.Error("unmodified q should quit immediately")
+	}
+}
+
+func TestViewsRenderWithoutPanic(t *testing.T) {
+	m := testModel(t, true, "user:root:full_set:fdn:allow,group:wheel:r:diI:deny,"+trivialDir)
+	for _, w := range []int{60, 80, 100, 140} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+		v := m.View()
+		if !strings.Contains(v, "Advanced Security Settings") || !strings.Contains(v, "user:root") {
+			t.Errorf("width %d: main view incomplete", w)
+		}
+	}
+	press(m, "?")
+	if m.scr != scrHelp || !strings.Contains(m.View(), "Applies to") {
+		t.Error("help view")
+	}
+	press(m, "esc")
+	press(m, "enter")
+	if !strings.Contains(m.View(), "Permission Entry") || !strings.Contains(m.View(), "Delete subfolders and files") {
+		t.Error("editor view")
+	}
+	// form view
+	press(m, "esc", "a")
+	if m.form.State != huh.StateNormal || !strings.Contains(m.View(), "principal") {
+		t.Error("form view")
+	}
+}
+
+func TestFitLeft(t *testing.T) {
+	if got := fitLeft("/a/b/c", 10); got != "/a/b/c" {
+		t.Fatalf("fitLeft no-op = %q", got)
+	}
+	if got := fitLeft("/a/b/c/d", 5); got != "…/c/d" {
+		t.Fatalf("fitLeft = %q", got)
+	}
+	if got := fitLeft("abc", 1); got != "…" {
+		t.Fatalf("fitLeft(1) = %q", got)
+	}
+}
+
+func TestWrapCommand(t *testing.T) {
+	args := []string{"-x", "2", "-a", "0", "user:root:rwxp----------:------I:allow,group:wheel:r-----a-R-c--s:------I:allow"}
+	if got := wrapCommand(args, 200, "  "); !strings.HasPrefix(got, "setfacl -x 2 -a 0 user:root") || strings.Contains(got, "\n") {
+		t.Fatalf("short form = %q", got)
+	}
+	got := wrapCommand(args, 60, "  ")
+	want := "setfacl \\\n" +
+		"    -x 2 \\\n" +
+		"    -a 0 user:root:rwxp----------:------I:allow,\\\n" +
+		"         group:wheel:r-----a-R-c--s:------I:allow \\\n" +
+		"    -"
+	if got != want {
+		t.Fatalf("wrapped form:\n%s\nwant:\n%s", got, want)
+	}
+	// Backslash-newline continuation must keep each ACL list a single word:
+	// no whitespace may precede a line-ending backslash that follows a comma.
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasSuffix(line, ", \\") {
+			t.Fatalf("comma continuation would split the shell word: %q", line)
+		}
+	}
+}

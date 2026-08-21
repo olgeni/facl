@@ -1,0 +1,81 @@
+# facl — a terminal "Advanced Security Settings" dialog for NFSv4 ACLs
+
+`facl` is a Go + [bubbletea](https://github.com/charmbracelet/bubbletea) /
+[huh](https://github.com/charmbracelet/huh) front-end to FreeBSD's
+`getfacl(1)` / `setfacl(1)`, modelled after the Windows *Advanced Security
+Settings* dialog: one row per ACL entry, an entry editor with *Applies to*
+("This folder, subfolders and files", …), basic/advanced permission
+checkboxes, and an apply step that previews the exact `setfacl` commands
+before running them.
+
+```
+go build -o facl . && ./facl /some/zfs/path
+go test ./...          # unit tests + kernel-backed integration tests
+```
+
+## Main screen
+
+| Key | Action |
+|-----|--------|
+| `↑/↓` `j/k` `pgup/pgdn` `home/end` | move |
+| `enter` / `e` | edit entry |
+| `a` | add entry (principal picker first; inserted after the cursor) |
+| `d` / `x` / `del` | remove entry (the last entry cannot be removed — the kernel rejects empty NFSv4 ACLs) |
+| `K` / `J` (`shift+↑/↓`) | move entry up / down — order matters, first match wins |
+| `u` | undo |
+| `b` | reset to the trivial ACL implied by the mode (`setfacl -b`) |
+| `i` | inheritance: convert inherited (`I`) entries to explicit ones, or drop them |
+| `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
+| `r` | reload from disk |
+| `?` | help, `q` quit |
+
+## Entry editor
+
+* **Principal**: `owner@`, `group@`, `everyone@`, `user:NAME`, `group:NAME`
+  (picker with filtering, or typed manually; numeric ids accepted).
+* **Type**: Allow / Deny.
+* **Applies to** (directories only) ↔ NFSv4 inheritance flags:
+
+  | Applies to | flags |
+  |---|---|
+  | This folder only | – |
+  | This folder, subfolders and files | `fd` |
+  | This folder and subfolders | `d` |
+  | This folder and files | `f` |
+  | Subfolders and files only | `fdi` |
+  | Subfolders only | `di` |
+  | Files only | `fi` |
+
+  "Only apply within this container" = `n` (no_propagate).
+* **Basic permissions** map to the `setfacl` permission sets:
+  Full control = `full_set`, Modify = `modify_set`, Read & execute =
+  `read_set` + `x` + `s`, Read = `read_set` + `s`, Write = `write_set`.
+  **Advanced** toggles the 14 individual bits (`rwxpDdaARWcCos`).
+
+## Apply scopes (directories)
+
+* **This folder only** — change just this ACL.
+* **Propagate** — additionally rewrite the *inherited* (`I`) entries of every
+  descendant to what ZFS would have inherited from the new ACL; the
+  descendants' explicit entries are kept.
+* **Replace** — every descendant gets *only* the inherited entries plus the
+  trivial entries for its own mode (like Windows "Replace all child object
+  permission entries").
+
+Each file is changed with a single `setfacl -x … -a … -` invocation (paths
+on stdin), computed as a minimal diff against the current ACL, so the
+replacement is atomic per file and the preview shows exactly what will run.
+
+## Tests
+
+* `acl` package: parsing round-trips/goldens, trivial-ACL-from-mode goldens,
+  inheritance goldens, diff scripts (incl. 2000 randomized apply checks),
+  validation, planning.
+* `acl` integration tests (skipped unless the temp dir is on an NFSv4 file
+  system and `setfacl` exists): trivial ACL == `setfacl -b` for 21 modes;
+  inheritance == what ZFS actually gives new children (including
+  grandchildren); diff scripts apply exactly; propagate/replace plans are
+  correct and idempotent; symlinks are skipped.
+* `ui` package: drives the bubbletea model with synthetic key presses
+  (navigation, reorder, undo, editor, picker, apply flow, rendering at
+  60–140 columns).

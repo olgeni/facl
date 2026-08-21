@@ -1,0 +1,767 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/olgeni/facl/acl"
+)
+
+type screen int
+
+const (
+	scrMain screen = iota
+	scrEditor
+	scrForm
+	scrPlan
+	scrBusy
+	scrResult
+	scrHelp
+)
+
+type (
+	loadedMsg struct {
+		info *acl.FileInfo
+		err  error
+	}
+	planBuiltMsg struct {
+		plan *acl.Plan
+		err  error
+	}
+	appliedMsg struct {
+		errs  []error
+		files int
+	}
+	principalsMsg struct{ users, groups []acl.Principal }
+)
+
+// Model is the root bubbletea model.
+type Model struct {
+	path    string
+	info    *acl.FileInfo
+	cur     acl.ACL
+	history []acl.ACL
+	cursor  int
+	offset  int
+	width   int
+	height  int
+
+	scr     screen
+	prevScr screen
+	status  string
+	errMsg  string
+
+	editor       *editor
+	editIndex    int // index being edited, or -1 when adding
+	editInsertAt int
+
+	form     *huh.Form
+	onForm   func(m *Model) tea.Cmd
+	onAbort  func(m *Model)
+	formVals struct {
+		str   string
+		num   int
+		yes   bool
+		scope int
+	}
+
+	users, groups  []acl.Principal
+	principalsDone bool
+
+	plan     *acl.Plan
+	scope    acl.Scope
+	vp       viewport.Model
+	busyMsg  string
+	result   []string
+	quitting bool
+}
+
+// New returns the root model for path.
+func New(path string) *Model {
+	return &Model{path: path, width: 80, height: 24, editIndex: -1}
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(m.load(), loadPrincipals())
+}
+
+func (m *Model) load() tea.Cmd {
+	path := m.path
+	return func() tea.Msg {
+		info, err := acl.Load(path)
+		return loadedMsg{info, err}
+	}
+}
+
+func loadPrincipals() tea.Cmd {
+	return func() tea.Msg { return principalsMsg{acl.Users(), acl.Groups()} }
+}
+
+func (m *Model) modified() bool { return m.info != nil && !m.cur.Equal(m.info.ACL) }
+
+func (m *Model) push() {
+	m.history = append(m.history, m.cur.Clone())
+	if len(m.history) > 200 {
+		m.history = m.history[1:]
+	}
+}
+
+func (m *Model) setStatus(s string) { m.status, m.errMsg = s, "" }
+func (m *Model) setError(s string)  { m.errMsg, m.status = s, "" }
+
+func (m *Model) listHeight() int { return max(3, m.height-12) }
+
+func (m *Model) clampCursor() {
+	if m.cursor >= len(m.cur) {
+		m.cursor = len(m.cur) - 1
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	h := m.listHeight()
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+h {
+		m.offset = m.cursor - h + 1
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+}
+
+// openForm switches to a huh form; done runs on completion, abort on esc.
+func (m *Model) openForm(f *huh.Form, done func(m *Model) tea.Cmd, abort func(m *Model)) tea.Cmd {
+	m.form = f.WithWidth(min(m.width, 110))
+	m.onForm, m.onAbort = done, abort
+	m.prevScr, m.scr = m.scr, scrForm
+	return m.form.Init()
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.vp.Width, m.vp.Height = m.width, max(3, m.height-8)
+		if m.editor != nil {
+			m.editor.setSize(m.width, m.height)
+		}
+		if m.form != nil {
+			m.form = m.form.WithWidth(min(m.width, 110))
+		}
+		m.clampCursor()
+		return m, nil
+	case loadedMsg:
+		if msg.err != nil {
+			if m.info == nil {
+				m.errMsg = msg.err.Error()
+				m.quitting = true
+				return m, tea.Quit
+			}
+			m.setError(msg.err.Error())
+			m.scr = scrMain
+			return m, nil
+		}
+		m.info = msg.info
+		m.cur = msg.info.ACL.Clone()
+		m.history = nil
+		m.clampCursor()
+		m.scr = scrMain
+		return m, nil
+	case principalsMsg:
+		m.users, m.groups, m.principalsDone = msg.users, msg.groups, true
+		return m, nil
+	case planBuiltMsg:
+		if msg.err != nil {
+			m.setError(msg.err.Error())
+			m.scr = scrMain
+			return m, nil
+		}
+		m.plan = msg.plan
+		m.vp.SetContent(m.planText())
+		m.vp.GotoTop()
+		m.scr = scrPlan
+		return m, nil
+	case appliedMsg:
+		m.result = nil
+		if len(msg.errs) == 0 {
+			m.result = append(m.result, styleOK.Render(fmt.Sprintf("✔ ACL applied to %d file(s).", msg.files)))
+		} else {
+			m.result = append(m.result, styleErr.Render(fmt.Sprintf("%d error(s) while applying (%d file(s) attempted):", len(msg.errs), msg.files)))
+			for _, e := range msg.errs {
+				m.result = append(m.result, "  "+e.Error())
+			}
+		}
+		m.vp.SetContent(strings.Join(m.result, "\n"))
+		m.vp.GotoTop()
+		m.scr = scrResult
+		return m, nil
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			m.quitting = true
+			return m, tea.Quit
+		}
+	}
+
+	switch m.scr {
+	case scrMain:
+		return m.updateMain(msg)
+	case scrEditor:
+		return m.updateEditor(msg)
+	case scrForm:
+		return m.updateForm(msg)
+	case scrPlan:
+		return m.updatePlan(msg)
+	case scrResult:
+		if _, ok := msg.(tea.KeyMsg); ok {
+			m.scr = scrBusy
+			m.busyMsg = "Reloading…"
+			return m, m.load()
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
+	case scrHelp:
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "esc", "q", "?", "enter":
+				m.scr = m.prevScr
+				return m, nil
+			}
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok || m.info == nil {
+		return m, nil
+	}
+	switch k.String() {
+	case "q":
+		if m.modified() {
+			return m, m.openForm(confirmForm("Discard unsaved changes?", "The ACL has pending edits that were not applied.", &m.formVals.yes),
+				func(m *Model) tea.Cmd {
+					if m.formVals.yes {
+						m.quitting = true
+						return tea.Quit
+					}
+					m.scr = scrMain
+					return nil
+				}, nil)
+		}
+		m.quitting = true
+		return m, tea.Quit
+	case "?", "f1":
+		m.vp.SetContent(helpText)
+		m.vp.GotoTop()
+		m.prevScr, m.scr = scrMain, scrHelp
+	case "up", "k":
+		m.cursor--
+	case "down", "j":
+		m.cursor++
+	case "pgup":
+		m.cursor -= m.listHeight()
+	case "pgdown":
+		m.cursor += m.listHeight()
+	case "home", "g":
+		m.cursor = 0
+	case "end", "G":
+		m.cursor = len(m.cur) - 1
+	case "enter", "e":
+		if len(m.cur) == 0 {
+			return m, nil
+		}
+		m.editIndex = m.cursor
+		m.editor = newEditor(m.path, m.info.IsDir, m.cur[m.cursor], m.width, m.height)
+		m.scr = scrEditor
+	case "a":
+		m.editIndex = -1
+		m.editInsertAt = min(m.cursor+1, len(m.cur))
+		e := acl.NewEntry(acl.TagEveryone)
+		e.Perms = acl.ReadSet | acl.Synchronize
+		if m.info.IsDir {
+			e.SetAppliesTo(acl.ThisFolderSubfoldersFiles)
+		}
+		m.editor = newEditor(m.path, m.info.IsDir, e, m.width, m.height)
+		m.scr = scrEditor
+		return m, m.pickPrincipal()
+	case "d", "x", "delete":
+		if len(m.cur) <= 1 {
+			m.setError("Cannot remove the last entry: an NFSv4 ACL must have at least one entry.")
+			return m, nil
+		}
+		m.push()
+		removed := m.cur[m.cursor]
+		m.cur = append(m.cur[:m.cursor], m.cur[m.cursor+1:]...)
+		m.setStatus("Removed " + removed.Principal() + " (u to undo)")
+	case "K", "shift+up":
+		if m.cursor > 0 {
+			m.push()
+			m.cur[m.cursor], m.cur[m.cursor-1] = m.cur[m.cursor-1], m.cur[m.cursor]
+			m.cursor--
+		}
+	case "J", "shift+down":
+		if m.cursor < len(m.cur)-1 {
+			m.push()
+			m.cur[m.cursor], m.cur[m.cursor+1] = m.cur[m.cursor+1], m.cur[m.cursor]
+			m.cursor++
+		}
+	case "u":
+		if n := len(m.history); n > 0 {
+			m.cur = m.history[n-1]
+			m.history = m.history[:n-1]
+			m.setStatus("Undone")
+		} else {
+			m.setStatus("Nothing to undo")
+		}
+	case "b":
+		m.push()
+		m.cur = acl.TrivialFromMode(m.info.Mode)
+		m.setStatus(fmt.Sprintf("Reset to the trivial ACL for mode %04o (like setfacl -b) — not applied yet", m.info.Mode.Perm()))
+	case "i":
+		inh, _ := acl.SplitInherited(m.cur)
+		if len(inh) == 0 {
+			m.setStatus("No inherited (I) entries in this ACL")
+			return m, nil
+		}
+		m.formVals.num = 1
+		return m, m.openForm(inheritanceForm(len(inh), &m.formVals.num), func(m *Model) tea.Cmd {
+			m.scr = scrMain
+			switch m.formVals.num {
+			case 1:
+				m.push()
+				for i := range m.cur {
+					m.cur[i].Flags &^= acl.Inherited
+				}
+				m.setStatus("Inherited entries converted to explicit entries")
+			case 2:
+				_, explicit := acl.SplitInherited(m.cur)
+				if len(explicit) == 0 {
+					m.setError("That would leave an empty ACL; convert instead.")
+					return nil
+				}
+				m.push()
+				m.cur = explicit
+				m.setStatus("Inherited entries removed")
+			}
+			return nil
+		}, nil)
+	case "r":
+		if m.modified() {
+			return m, m.openForm(confirmForm("Reload and discard pending changes?", "", &m.formVals.yes),
+				func(m *Model) tea.Cmd {
+					if m.formVals.yes {
+						m.scr = scrBusy
+						m.busyMsg = "Reloading…"
+						return m.load()
+					}
+					m.scr = scrMain
+					return nil
+				}, nil)
+		}
+		m.scr = scrBusy
+		m.busyMsg = "Reloading…"
+		return m, m.load()
+	case "A", "ctrl+s":
+		return m, m.startApply()
+	}
+	m.clampCursor()
+	return m, nil
+}
+
+// pickPrincipal opens the principal picker for the editor.
+func (m *Model) pickPrincipal() tea.Cmd {
+	m.formVals.str = m.editor.entry.Principal()
+	if !m.editor.entry.Tag.HasQualifier() {
+		m.formVals.str = m.editor.entry.Tag.String()
+	}
+	return m.openForm(principalForm(m.users, m.groups, &m.formVals.str), func(m *Model) tea.Cmd {
+		if m.formVals.str == manualPrincipal {
+			m.formVals.str = ""
+			return m.openForm(manualPrincipalForm(&m.formVals.str), func(m *Model) tea.Cmd {
+				m.applyPrincipalChoice()
+				return nil
+			}, func(m *Model) { m.scr = scrEditor })
+		}
+		m.applyPrincipalChoice()
+		return nil
+	}, func(m *Model) { m.scr = scrEditor })
+}
+
+func (m *Model) applyPrincipalChoice() {
+	m.scr = scrEditor
+	if e, err := principalFromChoice(m.formVals.str); err == nil {
+		m.editor.SetPrincipal(e)
+	} else {
+		m.editor.errMsg = err.Error()
+	}
+}
+
+func (m *Model) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch m.editor.Update(msg) {
+	case actCancel:
+		m.scr = scrMain
+	case actPickPrincipal:
+		return m, m.pickPrincipal()
+	case actOK:
+		m.push()
+		e := m.editor.entry
+		if m.editIndex >= 0 {
+			m.cur[m.editIndex] = e
+			m.cursor = m.editIndex
+		} else {
+			at := min(m.editInsertAt, len(m.cur))
+			m.cur = append(m.cur[:at], append(acl.ACL{e}, m.cur[at:]...)...)
+			m.cursor = at
+		}
+		m.setStatus("Entry updated — press A to apply")
+		m.scr = scrMain
+		m.clampCursor()
+	}
+	return m, nil
+}
+
+func (m *Model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
+	fm, cmd := m.form.Update(msg)
+	if f, ok := fm.(*huh.Form); ok {
+		m.form = f
+	}
+	switch m.form.State {
+	case huh.StateCompleted:
+		done := m.onForm
+		m.form, m.onForm = nil, nil
+		m.scr = m.prevScr
+		if done != nil {
+			return m, tea.Batch(cmd, done(m))
+		}
+	case huh.StateAborted:
+		abort := m.onAbort
+		m.form, m.onForm = nil, nil
+		m.scr = m.prevScr
+		if abort != nil {
+			abort(m)
+		} else if m.scr == scrForm {
+			m.scr = scrMain
+		}
+	}
+	return m, cmd
+}
+
+func (m *Model) startApply() tea.Cmd {
+	if !m.modified() {
+		m.setStatus("No pending changes")
+		return nil
+	}
+	if err := m.cur.Validate(m.info.IsDir); err != nil {
+		m.setError(err.Error())
+		return nil
+	}
+	if !m.info.IsDir {
+		m.scope = acl.ScopeThisOnly
+		return m.buildPlan()
+	}
+	m.formVals.scope = int(acl.ScopeThisOnly)
+	return m.openForm(scopeForm(fitLeft(m.path, min(m.width, 110)-40), &m.formVals.scope), func(m *Model) tea.Cmd {
+		m.scope = acl.Scope(m.formVals.scope)
+		return m.buildPlan()
+	}, nil)
+}
+
+func (m *Model) buildPlan() tea.Cmd {
+	m.scr = scrBusy
+	m.busyMsg = "Computing changes…"
+	info, cur, scope := m.info, m.cur.Clone(), m.scope
+	return func() tea.Msg {
+		p, err := acl.BuildPlan(info, cur, scope)
+		return planBuiltMsg{p, err}
+	}
+}
+
+func (m *Model) updatePlan(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "esc", "n", "q":
+			m.scr = scrMain
+			return m, nil
+		case "enter", "y":
+			plan := m.plan
+			if len(plan.Changed()) == 0 {
+				m.scr = scrMain
+				m.setStatus("Nothing to do")
+				return m, nil
+			}
+			m.scr = scrBusy
+			m.busyMsg = fmt.Sprintf("Applying to %d file(s)…", len(plan.Changed()))
+			return m, func() tea.Msg {
+				errs := plan.Execute(nil)
+				return appliedMsg{errs, len(plan.Changed())}
+			}
+		}
+	}
+	var cmd tea.Cmd
+	m.vp, cmd = m.vp.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) planText() string {
+	p := m.plan
+	var b strings.Builder
+	changed := p.Changed()
+	fmt.Fprintf(&b, "%s\n", styleHeader.Render("Scope: "+m.scope.String()))
+	fmt.Fprintf(&b, "%d path(s) examined, %d to change, %d unchanged", len(p.Steps), len(changed), len(p.Steps)-len(changed))
+	if len(p.Skipped) > 0 {
+		fmt.Fprintf(&b, ", %d symlink(s) skipped", len(p.Skipped))
+	}
+	b.WriteString("\n")
+	for _, e := range p.Errors {
+		b.WriteString(styleWarn.Render("warning: "+e.Error()) + "\n")
+	}
+	b.WriteString("\n")
+	groups := p.Groups()
+	for i, g := range groups {
+		fmt.Fprintf(&b, "%s %s\n", styleFocus.Render(fmt.Sprintf("[%d/%d]", i+1, len(groups))), wrapCommand(g.Args, m.width-7, "      "))
+		limit := 8
+		for j, f := range g.Files {
+			if j == limit {
+				fmt.Fprintf(&b, "      %s\n", styleMuted.Render(fmt.Sprintf("… and %d more", len(g.Files)-limit)))
+				break
+			}
+			fmt.Fprintf(&b, "      %s\n", f)
+		}
+		if i == 0 && len(changed) > 0 {
+			// show the resulting ACL of the first (root) step for orientation
+			b.WriteString(styleMuted.Render("      resulting ACL of "+changed[0].Path+":") + "\n")
+			for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
+				b.WriteString("      " + styleMuted.Render(line) + "\n")
+			}
+		}
+		b.WriteString("\n")
+	}
+	if len(changed) == 0 {
+		b.WriteString(styleMuted.Render("Nothing to do.") + "\n")
+	}
+	return b.String()
+}
+
+// ---------------------------------------------------------------- views
+
+func (m *Model) View() string {
+	if m.quitting {
+		if m.errMsg != "" {
+			return styleErr.Render("facl: "+m.errMsg) + "\n"
+		}
+		return ""
+	}
+	switch m.scr {
+	case scrEditor:
+		return m.editor.View()
+	case scrForm:
+		return m.formView()
+	case scrPlan:
+		return m.frame("Apply changes — preview", m.vp.View(),
+			helpLine("enter/y", "apply", "esc/n", "back", "↑↓", "scroll"))
+	case scrResult:
+		return m.frame("Apply changes — result", m.vp.View(), helpLine("enter/esc", "back (reloads the ACL)"))
+	case scrHelp:
+		return m.frame("Help", m.vp.View(), helpLine("esc/q", "back", "↑↓", "scroll"))
+	case scrBusy:
+		return m.frame("Working", "\n  "+m.busyMsg+"\n", "")
+	}
+	return m.mainView()
+}
+
+func (m *Model) formView() string {
+	title := styleTitle.Width(m.width).Render("facl — " + fitLeft(m.path, m.width-9))
+	return title + "\n\n" + m.form.View()
+}
+
+func (m *Model) frame(title, body, help string) string {
+	t := styleTitle.Width(m.width).Render("facl — " + title + " — " + fitLeft(m.path, m.width-len([]rune(title))-12))
+	return t + "\n" + body + "\n" + help
+}
+
+func (m *Model) mainView() string {
+	if m.info == nil {
+		return styleTitle.Width(m.width).Render("facl") + "\n\n  Loading " + m.path + "…\n"
+	}
+	var b strings.Builder
+	const titlePrefix = "Advanced Security Settings for "
+	b.WriteString(styleTitle.Width(m.width).Render(titlePrefix+fitLeft(m.path, m.width-len(titlePrefix)-2)) + "\n")
+	kind := "file"
+	if m.info.IsDir {
+		kind = "directory"
+	}
+	modeStr := m.info.Mode.String()
+	info := fmt.Sprintf("   (%s, %s %04o)", kind, modeStr, m.info.Mode.Perm())
+	b.WriteString(styleLabel.Render(" Name:  ") + styleValue.Render(fitLeft(m.path, m.width-8-len(info))) +
+		styleMuted.Render(info) + "\n")
+	b.WriteString(styleLabel.Render(" Owner: ") + styleValue.Render(m.info.Owner) +
+		styleLabel.Render("   Group: ") + styleValue.Render(m.info.Group) + "\n\n")
+
+	hdr := " Permission entries"
+	if m.modified() {
+		hdr += styleWarn.Render("  ● modified — press A to apply")
+	}
+	b.WriteString(hdr + "\n")
+
+	// columns
+	showPerms := m.width >= 96
+	wIdx, wType, wAccess, wPerms, wInh := 3, 5, 14, 14, 3
+	fixed := wIdx + wType + wAccess + wInh + 6 // separators
+	if showPerms {
+		fixed += wPerms + 1
+	}
+	wPrincipal := 22
+	wApplies := m.width - fixed - wPrincipal - 1
+	if wApplies < 14 {
+		wPrincipal = max(10, wPrincipal+wApplies-14)
+		wApplies = m.width - fixed - wPrincipal - 1
+	}
+	applyHdr := "Applies to"
+	if !m.info.IsDir {
+		applyHdr = "Flags"
+	}
+	header := " " + fit("#", wIdx) + " " + fit("Type", wType) + " " + fit("Principal", wPrincipal) + " " + fit("Access", wAccess) + " "
+	if showPerms {
+		header += fit("Perms", wPerms) + " "
+	}
+	header += fit("Inh", wInh) + " " + fit(applyHdr, wApplies)
+	b.WriteString(styleHeader.Render(header) + "\n")
+
+	h := m.listHeight()
+	for i := m.offset; i < len(m.cur) && i < m.offset+h; i++ {
+		e := m.cur[i]
+		typ := "Allow"
+		if e.Deny {
+			typ = "Deny"
+		}
+		inh := "No"
+		if e.Flags&acl.Inherited != 0 {
+			inh = "Yes"
+		}
+		applies := e.AppliesTo().String()
+		if e.Flags&acl.NoPropagate != 0 {
+			applies += " (no propagate)"
+		}
+		if !m.info.IsDir {
+			applies = e.Flags.Short()
+		} else if e.Flags&acl.InheritOnly != 0 && e.Flags&(acl.FileInherit|acl.DirInherit) == 0 {
+			applies = "invalid: " + e.Flags.Short()
+		}
+		row := " " + fit(fmt.Sprint(i), wIdx) + " " + fit(typ, wType) + " " + fit(e.Principal(), wPrincipal) + " " + fit(acl.Summary(e.Perms), wAccess) + " "
+		if showPerms {
+			row += fit(e.Perms.Short(), wPerms) + " "
+		}
+		row += fit(inh, wInh) + " " + fit(applies, wApplies)
+		switch {
+		case i == m.cursor:
+			row = styleSelected.Render(row)
+		case e.Deny:
+			row = styleDeny.Render(row)
+		case e.Flags&acl.Inherited != 0:
+			row = styleMuted.Render(row)
+		default:
+			row = styleAllow.Render(row)
+		}
+		b.WriteString(row + "\n")
+	}
+	for i := len(m.cur) - m.offset; i < h; i++ {
+		b.WriteString("\n")
+	}
+	if len(m.cur) > h {
+		b.WriteString(styleMuted.Render(fmt.Sprintf(" (%d–%d of %d)", m.offset+1, min(m.offset+h, len(m.cur)), len(m.cur))))
+	}
+	b.WriteString("\n")
+
+	// detail of selected entry
+	if m.cursor < len(m.cur) {
+		e := m.cur[m.cursor]
+		b.WriteString(styleLabel.Render(" Entry: ") + e.String() + "\n")
+		long := e.Perms.Long()
+		if long == "" {
+			long = "(no permissions)"
+		}
+		b.WriteString(styleMuted.Render(" "+fit(long, m.width-2)) + "\n")
+	} else {
+		b.WriteString("\n\n")
+	}
+
+	switch {
+	case m.errMsg != "":
+		b.WriteString(styleErr.Render(" "+fit(m.errMsg, m.width-2)) + "\n")
+	case m.status != "":
+		b.WriteString(styleOK.Render(" "+fit(m.status, m.width-2)) + "\n")
+	default:
+		b.WriteString("\n")
+	}
+	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
+	b.WriteString(" " + helpLine("A", "apply", "r", "reload", "?", "help", "q", "quit"))
+	return lipgloss.NewStyle().MaxWidth(m.width).Render(b.String())
+}
+
+// Run starts the TUI.
+func Run(path string) error {
+	p := tea.NewProgram(New(path), tea.WithAltScreen())
+	final, err := p.Run()
+	if err != nil {
+		return err
+	}
+	if m, ok := final.(*Model); ok && m.info == nil && m.errMsg != "" {
+		fmt.Fprintln(os.Stderr, "facl:", m.errMsg)
+		os.Exit(1)
+	}
+	return nil
+}
+
+// wrapCommand renders "setfacl args... -" on one line if it fits in width,
+// otherwise as a multi-line shell command using backslash continuations
+// (one ACL entry per line), which can still be pasted into a shell.
+func wrapCommand(args []string, width int, indent string) string {
+	one := acl.CommandLine(args, "-")
+	if len([]rune(one)) <= width {
+		return one
+	}
+	var b strings.Builder
+	b.WriteString("setfacl \\\n")
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if (a == "-a" || a == "-x") && i+1 < len(args) {
+			b.WriteString(indent + "  " + a + " " + acl.ShellQuote(args[i+1]))
+			i++
+			if a == "-a" && i+1 < len(args) {
+				i++
+				entries := strings.Split(args[i], ",")
+				for j, e := range entries {
+					if j > 0 {
+						b.WriteString(indent + "       ")
+					} else {
+						b.WriteString(" ")
+					}
+					b.WriteString(acl.ShellQuote(e))
+					if j < len(entries)-1 {
+						b.WriteString(",\\\n")
+					} else {
+						b.WriteString(" \\\n")
+					}
+				}
+				continue
+			}
+			b.WriteString(" \\\n")
+			continue
+		}
+		b.WriteString(indent + "  " + acl.ShellQuote(a) + " \\\n")
+	}
+	b.WriteString(indent + "  -")
+	return b.String()
+}

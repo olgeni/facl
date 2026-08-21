@@ -1,0 +1,357 @@
+package acl
+
+// Integration tests: these talk to the real kernel through getfacl(1) and
+// setfacl(1). They are skipped unless the test temp dir lives on a file
+// system with NFSv4 ACLs (e.g. ZFS on FreeBSD).
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func nfs4TempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	ok, err := IsNFSv4(dir)
+	if err != nil || !ok {
+		t.Skipf("%s is not on an NFSv4 ACL file system (err=%v)", dir, err)
+	}
+	if _, err := exec.LookPath(SetfaclCmd); err != nil {
+		t.Skip("setfacl not found")
+	}
+	// Make sure deny entries / odd modes left behind by a test do not
+	// prevent t.TempDir's cleanup from removing the tree.
+	t.Cleanup(func() {
+		exec.Command(SetfaclCmd, "-R", "-b", dir).Run()
+		exec.Command("chmod", "-R", "u+rwX", dir).Run()
+	})
+	return dir
+}
+
+func setACL(t *testing.T, path string, entries string) {
+	t.Helper()
+	a := mustACL(t, entries)
+	fi, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunSetfacl(Diff(fi.ACL, a).Args(), []string{path}); err != nil {
+		t.Fatalf("setfacl %s: %v", path, err)
+	}
+}
+
+func loadACL(t *testing.T, path string) ACL {
+	t.Helper()
+	fi, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.ACL
+}
+
+func TestIntegrationTrivialMatchesSetfaclB(t *testing.T) {
+	dir := nfs4TempDir(t)
+	modes := []uint32{0000, 0644, 0755, 0700, 0600, 0666, 0777, 0046, 0457, 0577, 0007, 0060, 0124, 0421, 0751, 0606, 0460, 0040, 0004, 0211, 0321}
+	for _, m := range modes {
+		for _, isDir := range []bool{false, true} {
+			p := filepath.Join(dir, "m")
+			os.RemoveAll(p)
+			if isDir {
+				if err := os.Mkdir(p, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(p, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, os.FileMode(m)); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(SetfaclCmd, "-b", p).CombinedOutput(); err != nil {
+				t.Fatalf("setfacl -b: %v %s", err, out)
+			}
+			got := loadACL(t, p)
+			want := TrivialFromMode(os.FileMode(m))
+			if !got.Equal(want) {
+				t.Errorf("mode %04o dir=%v:\n got  %s\n want %s", m, isDir, got, want)
+			}
+			os.Chmod(p, 0700) // so cleanup works
+		}
+	}
+}
+
+func TestIntegrationInheritMatchesZFS(t *testing.T) {
+	root := nfs4TempDir(t)
+	// Permissions deliberately avoid write_acl/write_owner: ZFS's default
+	// aclinherit=restricted strips those from inherited allow entries.
+	parents := []string{
+		"user:root:rwxp:fd:allow,group:wheel:r-x:di:allow,everyone@:w:fi:deny",
+		"user:root:r:fdn:allow,user:0:w:dn:allow,group:0:x:fn:allow",
+		"user:root:r:fdin:allow,group:wheel:r:fdi:deny,everyone@:r:d:allow,everyone@:w:fi:deny",
+		"user:root:r:fd:allow,user:root:r:fd:deny",
+		"group:daemon:rwxpDd:fdn:deny,user:root:rwxp:fdn:deny",
+	}
+	for i, pa := range parents {
+		dir := filepath.Join(root, "p"+string(rune('a'+i)))
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		trivial := TrivialFromMode(0755)
+		want := append(mustACL(t, pa), trivial...)
+		setACL(t, dir, want.String())
+		got := loadACL(t, dir)
+		if !got.Equal(want) {
+			t.Fatalf("parent %d: setfacl gave %s, want %s", i, got, want)
+		}
+		sub := filepath.Join(dir, "sub")
+		file := filepath.Join(dir, "file")
+		if err := os.Mkdir(sub, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			path  string
+			isDir bool
+		}{{sub, true}, {file, false}} {
+			gotInh, _ := SplitInherited(loadACL(t, c.path))
+			wantInh := Inherit(got, c.isDir)
+			if !gotInh.Equal(wantInh) {
+				t.Errorf("parent %d (%s) child dir=%v:\n zfs  %s\n ours %s", i, pa, c.isDir, gotInh, wantInh)
+			}
+		}
+		// grandchild: inheritance chains through the subdir's own ACL
+		deep := filepath.Join(sub, "deep")
+		if err := os.Mkdir(deep, 0755); err != nil {
+			t.Fatal(err)
+		}
+		gotInh, _ := SplitInherited(loadACL(t, deep))
+		wantInh := Inherit(loadACL(t, sub), true)
+		if !gotInh.Equal(wantInh) {
+			t.Errorf("parent %d grandchild:\n zfs  %s\n ours %s", i, gotInh, wantInh)
+		}
+	}
+}
+
+func TestIntegrationDiffApply(t *testing.T) {
+	dir := nfs4TempDir(t)
+	f := filepath.Join(dir, "f")
+	if err := os.WriteFile(f, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	triv := TrivialFromMode(0644).String()
+	seq := []string{
+		triv,
+		"user:root:r::allow," + triv,
+		"user:root:r::allow," + triv + ",group:wheel:full_set::deny",
+		"group:wheel:full_set::deny,user:root:r::allow," + triv, // reorder
+		"user:root:rw::allow",                         // total replacement
+		"user:root:rw:I:allow,owner@:full_set::allow", // I flag is settable
+		triv,
+	}
+	for i, s := range seq {
+		want := mustACL(t, s)
+		cur := loadACL(t, f)
+		ed := Diff(cur, want)
+		if err := RunSetfacl(ed.Args(), []string{f}); err != nil {
+			t.Fatalf("step %d (%v): %v", i, ed.Args(), err)
+		}
+		if got := loadACL(t, f); !got.Equal(want) {
+			t.Fatalf("step %d: got %s, want %s", i, got, want)
+		}
+	}
+	// inheritance flags on a file must be rejected by Validate before we even try
+	if err := mustACL(t, "owner@:r:fd:allow").Validate(false); err == nil {
+		t.Error("expected validation error")
+	}
+	// and the kernel agrees
+	if err := RunSetfacl([]string{"-a", "0", "owner@:r:fd:allow"}, []string{f}); err == nil {
+		t.Error("kernel accepted inheritance flags on a file?!")
+	}
+}
+
+// buildTree creates root/{a, sub/{b, deep/{c}}, link->a} and returns the paths.
+func buildTree(t *testing.T, root string) (a, sub, b, deep, c, link string) {
+	t.Helper()
+	a = filepath.Join(root, "a")
+	sub = filepath.Join(root, "sub")
+	b = filepath.Join(sub, "b")
+	deep = filepath.Join(sub, "deep")
+	c = filepath.Join(deep, "c")
+	link = filepath.Join(root, "link")
+	for _, d := range []string{sub, deep} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{a, b, c} {
+		if err := os.WriteFile(f, []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(a, link); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func TestIntegrationPlanPropagate(t *testing.T) {
+	tmp := nfs4TempDir(t)
+	root := filepath.Join(tmp, "root")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	a, sub, b, deep, c, link := buildTree(t, root)
+	_ = link
+	// sub has an explicit inheritable entry of its own; a has a stale inherited entry
+	setACL(t, sub, "group:wheel:r:f:allow,"+TrivialFromMode(0755).String())
+	setACL(t, a, "user:0:w:I:deny,"+TrivialFromMode(0644).String())
+	rootInfo, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newACL := append(mustACL(t, "user:root:rwxp:fd:allow,everyone@:w:fi:deny"), rootInfo.ACL...)
+	plan, err := BuildPlan(rootInfo, newACL, ScopePropagate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Skipped) != 1 || plan.Skipped[0] != link {
+		t.Errorf("Skipped = %v, want [%s]", plan.Skipped, link)
+	}
+	if len(plan.Errors) != 0 {
+		t.Errorf("Errors = %v", plan.Errors)
+	}
+	if errs := plan.Execute(nil); len(errs) != 0 {
+		t.Fatalf("Execute: %v", errs)
+	}
+	// every step's prediction must match reality
+	for _, s := range plan.Steps {
+		if got := loadACL(t, s.Path); !got.Equal(s.New) {
+			t.Errorf("%s:\n got  %s\n want %s", s.Path, got, s.New)
+		}
+	}
+	// the link target (a) was reached through its real path only once; symlink untouched
+	rootACL := loadACL(t, root)
+	checks := map[string]string{
+		a:    Inherit(rootACL, false).String() + "," + TrivialFromMode(0644).String(), // stale I entry replaced
+		sub:  Inherit(rootACL, true).String() + ",group:wheel:r-------------:f------:allow," + TrivialFromMode(0755).String(),
+		b:    Inherit(loadACL(t, sub), false).String() + "," + TrivialFromMode(0644).String(),
+		deep: Inherit(loadACL(t, sub), true).String() + "," + TrivialFromMode(0755).String(),
+		c:    Inherit(loadACL(t, deep), false).String() + "," + TrivialFromMode(0644).String(),
+	}
+	for p, want := range checks {
+		if got := loadACL(t, p).String(); got != want {
+			t.Errorf("%s:\n got  %s\n want %s", p, got, want)
+		}
+	}
+	// b must have inherited group:wheel (from sub's explicit f entry) as well as root's entries
+	if !strings.Contains(loadACL(t, b).String(), "group:wheel:r-------------:------I:allow") {
+		t.Errorf("b did not inherit sub's explicit entry: %s", loadACL(t, b))
+	}
+	// idempotent: a second plan has nothing to do
+	rootInfo, _ = Load(root)
+	plan2, err := BuildPlan(rootInfo, rootInfo.ACL, ScopePropagate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(plan2.Changed()); n != 0 {
+		t.Errorf("second propagate plan has %d changes: %+v", n, plan2.Changed())
+	}
+}
+
+func TestIntegrationPlanReplace(t *testing.T) {
+	tmp := nfs4TempDir(t)
+	root := filepath.Join(tmp, "root")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	a, sub, b, deep, c, _ := buildTree(t, root)
+	setACL(t, sub, "group:wheel:r:f:allow,"+TrivialFromMode(0755).String())
+	setACL(t, a, "user:0:w::deny,"+TrivialFromMode(0644).String())
+	os.Chmod(c, 0600)
+	rootInfo, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newACL := append(mustACL(t, "user:root:rwxp:fd:allow"), rootInfo.ACL...)
+	plan, err := BuildPlan(rootInfo, newACL, ScopeReplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := plan.Execute(nil); len(errs) != 0 {
+		t.Fatalf("Execute: %v", errs)
+	}
+	for _, s := range plan.Steps {
+		if got := loadACL(t, s.Path); !got.Equal(s.New) {
+			t.Errorf("%s:\n got  %s\n want %s", s.Path, got, s.New)
+		}
+	}
+	inhF := "user:root:rwxp----------:------I:allow,"
+	inhD := "user:root:rwxp----------:fd----I:allow,"
+	checks := map[string]string{
+		a:    inhF + TrivialFromMode(0644).String(), // explicit deny dropped
+		sub:  inhD + TrivialFromMode(0755).String(), // explicit group:wheel dropped
+		b:    inhF + TrivialFromMode(0644).String(), // group:wheel no longer inherited
+		deep: inhD + TrivialFromMode(0755).String(),
+		c:    inhF + TrivialFromMode(0600).String(), // trivial part follows the child's own mode
+	}
+	for p, want := range checks {
+		if got := loadACL(t, p).String(); got != want {
+			t.Errorf("%s:\n got  %s\n want %s", p, got, want)
+		}
+	}
+
+	// Replace with nothing inheritable: children fall back to trivial ACLs
+	rootInfo, _ = Load(root)
+	plan, err = BuildPlan(rootInfo, TrivialFromMode(0755), ScopeReplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := plan.Execute(nil); len(errs) != 0 {
+		t.Fatalf("Execute: %v", errs)
+	}
+	for p, mode := range map[string]os.FileMode{a: 0644, sub: 0755, b: 0644, deep: 0755, c: 0600} {
+		if got := loadACL(t, p); !got.Equal(TrivialFromMode(mode)) {
+			t.Errorf("%s: got %s, want trivial %04o", p, got, mode)
+		}
+	}
+}
+
+func TestIntegrationLoadManyAndSpaces(t *testing.T) {
+	dir := nfs4TempDir(t)
+	p1 := filepath.Join(dir, "with space")
+	p2 := filepath.Join(dir, "sub dir")
+	if err := os.WriteFile(p1, nil, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p2, 0750); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := LoadMany([]string{p1, p2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 2 || infos[0].Path != p1 || infos[1].Path != p2 || !infos[1].IsDir || infos[0].IsDir {
+		t.Fatalf("LoadMany: %+v", infos)
+	}
+	if infos[0].Mode.Perm() != 0640 || !infos[0].ACL.Equal(TrivialFromMode(0640)) {
+		t.Errorf("file: %+v", infos[0])
+	}
+	if infos[1].Owner == "" || infos[1].Group == "" {
+		t.Errorf("owner/group not parsed: %+v", infos[1])
+	}
+	// RunSetfacl with a space in the name
+	if err := RunSetfacl([]string{"-a", "0", "user:root:r::allow"}, []string{p1, p2}); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadACL(t, p2); got[0].Principal() != "user:root" {
+		t.Errorf("p2: %s", got)
+	}
+	// error reporting from setfacl
+	if err := RunSetfacl([]string{"-x", "99"}, []string{p1}); err == nil {
+		t.Error("expected an error for -x 99")
+	}
+}
