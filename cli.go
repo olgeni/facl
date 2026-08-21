@@ -20,10 +20,32 @@ type cliOptions struct {
 	chmod     string
 	chown     string // USER, :GROUP or USER:GROUP
 	recursive bool   // -R: chown descendants too
+	save      string // save the first path's ACL as this template
+	templates bool   // list templates
 }
 
 func (o cliOptions) nonInteractive() bool {
-	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun
+	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates
+}
+
+// resolveSet turns the -set argument into an ACL: "@NAME" loads a template,
+// anything else is parsed as setfacl syntax.
+func resolveSet(spec string) (acl.ACL, error) {
+	if strings.HasPrefix(spec, "@") {
+		t, err := acl.LoadTemplate(strings.TrimPrefix(spec, "@"))
+		if err != nil {
+			return nil, err
+		}
+		return t.Entries, nil
+	}
+	a, err := acl.ParseACL(spec)
+	if err != nil {
+		return nil, err
+	}
+	for i := range a {
+		acl.Resolve(&a[i])
+	}
+	return a, nil
 }
 
 // parseChown resolves "USER", ":GROUP" or "USER:GROUP" to ids (-1 = keep).
@@ -60,6 +82,26 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 	props := acl.DetectProps(paths[0])
 
 	switch {
+	case o.templates:
+		ts, err := acl.ListTemplates()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		dir, _ := acl.StateDir()
+		fmt.Fprintf(out, "# templates in %s (use with -set @NAME)\n", dir)
+		for _, t := range ts {
+			fmt.Fprintf(out, "%-16s %3d entries  %s  %s\n", t.Name, len(t.Entries), t.Saved.Format("2006-01-02 15:04"), t.From)
+		}
+		return 0
+	case o.save != "":
+		path, err := acl.SaveTemplate(o.save, targets[0].ACL, targets[0])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		fmt.Fprintf(out, "Saved the ACL of %s as template %q: %s\n", targets[0].Path, o.save, path)
+		return 0
 	case o.effective != "":
 		id, err := acl.IdentityFor(o.effective)
 		if err != nil {
@@ -97,13 +139,10 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		}
 		plan := &acl.Plan{Props: props}
 		if o.set != "" {
-			newACL, err := acl.ParseACL(o.set)
+			newACL, err := resolveSet(o.set)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)
 				return 1
-			}
-			for i := range newACL {
-				acl.Resolve(&newACL[i])
 			}
 			if plan, err = acl.BuildPlanMulti(targets, newACL, scope, props); err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)

@@ -16,12 +16,14 @@ const version = "1.0.0"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n       facl [-n] -chown USER[:GROUP] [-R] path ... (change ownership)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
+		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n       facl [-n] -chown USER[:GROUP] [-R] path ... (change ownership)\n       facl -save NAME path | facl -templates       (templates; -set @NAME applies one)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
 	var o cliOptions
-	flag.StringVar(&o.set, "set", "", "non-interactive: ACL to apply, in setfacl(1) syntax (e.g. 'user:bob:rwxp:fd:allow,owner@:full_set::allow,...')")
+	flag.StringVar(&o.set, "set", "", "non-interactive: ACL to apply, in setfacl(1) syntax (e.g. 'user:bob:rwxp:fd:allow,owner@:full_set::allow,...') or @NAME for a saved template")
+	flag.StringVar(&o.save, "save", "", "non-interactive: save the ACL of the (first) path as template NAME (use 'yank' for the paste register)")
+	flag.BoolVar(&o.templates, "templates", false, "non-interactive: list saved templates")
 	flag.StringVar(&o.scope, "scope", "this", "with -set, on directories: this | propagate | replace")
 	flag.BoolVar(&o.dryRun, "n", false, "dry run: print the setfacl commands (or, without -set, the current ACLs) and change nothing")
 	flag.BoolVar(&o.yes, "y", false, "with -set: apply without asking")

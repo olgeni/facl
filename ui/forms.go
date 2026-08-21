@@ -217,3 +217,40 @@ func manualNameForm(what string, lookup func(string) (int, error), value *string
 		})
 	return newForm(in)
 }
+
+// templateNameForm asks for a template name.
+func templateNameForm(value *string) *huh.Form {
+	in := huh.NewInput().
+		Title("Save ACL as template").
+		Description("Letters, digits, . _ - (stored in the facl state dir, usable with setfacl -M).").
+		Placeholder("web-project").
+		Value(value).
+		Validate(func(s string) error {
+			_, err := acl.TemplatePath(s)
+			return err
+		})
+	return newForm(in)
+}
+
+// templatePickerForm lists saved templates (incl. the yank register).
+func templatePickerForm(ts []*acl.Template, value *string) *huh.Form {
+	var opts []huh.Option[string]
+	for _, t := range ts {
+		desc := fmt.Sprintf("%d entries", len(t.Entries))
+		if t.From != "" {
+			desc += ", from " + t.From
+		}
+		if !t.Saved.IsZero() {
+			desc += ", " + t.Saved.Format("2006-01-02 15:04")
+		}
+		opts = append(opts, huh.NewOption(fmt.Sprintf("%-16s %s", t.Name, desc), t.Name))
+	}
+	sel := huh.NewSelect[string]().
+		Title("Paste template").
+		Description("Type to filter. The ACL replaces the current edit (undo with u); files get it without inheritance flags.").
+		Options(frontload(opts, *value)...).
+		Filtering(true).
+		Height(14).
+		Value(value)
+	return newForm(sel)
+}

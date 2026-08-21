@@ -708,3 +708,64 @@ func TestChangeOwner(t *testing.T) {
 		t.Fatalf("same group should not be a change: modified=%v scr=%v", m2.modified(), m2.scr)
 	}
 }
+
+func TestYankPasteAndTemplates(t *testing.T) {
+	t.Setenv("FACL_STATE_DIR", t.TempDir())
+	src := testModel(t, true, "user:root:rwxp:fd:allow,group:wheel:r:fi:deny,"+trivialDir)
+	press(src, "p")
+	if !strings.Contains(src.status, "Nothing yanked") {
+		t.Fatalf("status = %q", src.status)
+	}
+	press(src, "y")
+	if !strings.Contains(src.status, "Yanked 5 entries") {
+		t.Fatalf("status = %q", src.status)
+	}
+	// paste onto another (file) model: inheritance flags dropped, inherit-only entry gone
+	dst := testModel(t, false, "everyone@:r::allow")
+	press(dst, "p")
+	want := acl.ForFile(src.cur, 0644)
+	if !dst.cur.Equal(want) || !dst.modified() || !strings.Contains(dst.status, "inheritance flags dropped") {
+		t.Fatalf("pasted %s (status %q), want %s", dst.cur, dst.status, want)
+	}
+	press(dst, "u")
+	if dst.modified() {
+		t.Fatal("undo after paste")
+	}
+	// onto a directory: verbatim
+	dst2 := testModel(t, true, trivialDir)
+	press(dst2, "p")
+	if !dst2.cur.Equal(src.cur) {
+		t.Fatalf("dir paste: %s", dst2.cur)
+	}
+	// named template via Y, then P picks it
+	press(src, "Y")
+	for _, r := range "web" {
+		press(src, string(r))
+	}
+	press(src, "enter")
+	if !strings.Contains(src.status, `template "web"`) {
+		t.Fatalf("status = %q", src.status)
+	}
+	dst3 := testModel(t, true, trivialDir)
+	press(dst3, "P")
+	if dst3.scr != scrForm {
+		t.Fatalf("scr = %v, want template picker", dst3.scr)
+	}
+	for _, r := range "web" {
+		press(dst3, string(r))
+	}
+	press(dst3, "enter")
+	if dst3.scr != scrMain || !dst3.cur.Equal(src.cur) {
+		t.Fatalf("template paste: scr=%v cur=%s", dst3.scr, dst3.cur)
+	}
+	// invalid template name is rejected by the form
+	press(src, "Y")
+	for _, r := range "a/b" {
+		press(src, string(r))
+	}
+	press(src, "enter")
+	if src.scr != scrForm {
+		t.Fatal("invalid template name accepted")
+	}
+	press(src, "esc")
+}

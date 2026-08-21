@@ -350,6 +350,53 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// saveTemplate stores the current (edited) ACL under name.
+func (m *Model) saveTemplate(name string) {
+	path, err := acl.SaveTemplate(name, m.cur, m.info)
+	if err != nil {
+		m.setError(err.Error())
+		return
+	}
+	if name == acl.YankName {
+		m.setStatus(fmt.Sprintf("Yanked %d entries to %s (p to paste elsewhere)", len(m.cur), path))
+	} else {
+		m.setStatus(fmt.Sprintf("Saved %d entries as template %q (%s)", len(m.cur), name, path))
+	}
+}
+
+// pasteTemplate replaces the current edit with a saved ACL.
+func (m *Model) pasteTemplate(name string) {
+	t, err := acl.LoadTemplate(name)
+	if err != nil {
+		if name == acl.YankName {
+			m.setStatus("Nothing yanked yet (y yanks the current ACL)")
+		} else {
+			m.setError(err.Error())
+		}
+		return
+	}
+	a := t.Entries
+	note := ""
+	if !m.anyDir() {
+		if f := acl.ForFile(a, m.info.Mode); !f.Equal(a) {
+			a = f
+			note = " (inheritance flags dropped for a file)"
+		}
+	}
+	if a.Equal(m.cur) {
+		m.setStatus("Template " + name + " is identical to the current ACL")
+		return
+	}
+	m.push()
+	m.cur = a.Clone()
+	m.clampCursor()
+	what := "yank register"
+	if name != acl.YankName {
+		what = "template " + name
+	}
+	m.setStatus(fmt.Sprintf("Pasted %d entries from the %s%s — not applied yet (A to apply, u to undo)", len(a), what, note))
+}
+
 // pickOwner runs the owner → group → (recursive?) questions.
 func (m *Model) pickOwner() tea.Cmd {
 	m.formVals.str = keepValue
@@ -704,6 +751,33 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.askChmod()
 	case "o":
 		return m, m.pickOwner()
+	case "y":
+		m.saveTemplate(acl.YankName)
+	case "Y":
+		m.formVals.str = ""
+		return m, m.openForm(templateNameForm(&m.formVals.str), func(m *Model) tea.Cmd {
+			m.scr = scrMain
+			m.saveTemplate(m.formVals.str)
+			return nil
+		}, func(m *Model) { m.scr = scrMain })
+	case "p":
+		m.pasteTemplate(acl.YankName)
+	case "P":
+		ts, err := acl.ListTemplates()
+		if err != nil {
+			m.setError(err.Error())
+			return m, nil
+		}
+		if len(ts) == 0 {
+			m.setStatus("No templates yet: y yanks the current ACL, Y saves it under a name")
+			return m, nil
+		}
+		m.formVals.str = ""
+		return m, m.openForm(templatePickerForm(ts, &m.formVals.str), func(m *Model) tea.Cmd {
+			m.scr = scrMain
+			m.pasteTemplate(m.formVals.str)
+			return nil
+		}, func(m *Model) { m.scr = scrMain })
 	case "f":
 		if len(m.targets) > 1 {
 			m.vp.SetContent(m.filesText())
@@ -1202,7 +1276,7 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	second := []string{"A", "apply", "o", "owner", "E", "effective access", "c", "chmod preview"}
+	second := []string{"A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview"}
 	if len(m.targets) > 1 {
 		second = append(second, "f", "selection")
 	}

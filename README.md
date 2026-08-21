@@ -30,6 +30,8 @@ go test ./...                     # unit tests + kernel-backed integration tests
 | `b` | reset to the trivial ACL implied by the mode (`setfacl -b`) |
 | `i` | inheritance: convert inherited (`I`) entries to explicit ones, or drop them |
 | `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
+| `y` / `p` | yank the ACL as edited / paste it — works across facl runs (see Templates) |
+| `Y` / `P` | save the ACL as a named template / pick a template to paste |
 | `o` | change owner / group (optionally for all descendants); applied after the ACL changes |
 | `E` | effective access: what a user or group can do here (see below) |
 | `f` | with several paths: list the selection and which ACLs differ |
@@ -100,11 +102,26 @@ facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless 
 facl -effective user:bob path...        # effective access table
 facl -chmod 750 path...                 # what chmod would leave behind
 facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
+facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
+facl -templates                         # list templates
 ```
 
 `ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
 `-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
 shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
+
+## Yank, paste and templates
+
+`y` copies the ACL as currently edited to the *yank register*, `p` pastes it
+(replacing the edit, undoable; files get it without inheritance flags). The
+register is a plain file — `$XDG_STATE_HOME/facl/yank.acl`, i.e. usually
+`~/.local/state/facl/yank.acl`, mode 0600 — so it survives quitting: `facl a`,
+`y`, `q`, `facl b`, `p`. `Y` saves the ACL under a name instead, `P` picks a
+saved template; `-save NAME path` and `-set @NAME` do the same from the CLI,
+`-templates` lists them. The files are in `getfacl`/`setfacl -M` format with a
+comment header (where it came from, when), so `setfacl -b -M
+~/.local/state/facl/NAME.acl PATH` works without facl at all. `FACL_STATE_DIR`
+overrides the directory.
 
 ## Ownership
 

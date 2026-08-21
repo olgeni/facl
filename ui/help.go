@@ -16,6 +16,10 @@ Main screen
   A / ctrl+s     apply (choose scope, preview the setfacl commands, confirm)
   E              effective access: what a given user or group can do here
                  (evaluated against the ACL as currently edited)
+  y / p          yank the ACL as edited / paste it (also across facl runs:
+                 the register is ~/.local/state/facl/yank.acl, usable with
+                 setfacl -b -M FILE from a shell)
+  Y / P          save the ACL as a named template / pick a template to paste
   o              change owner and/or group (Windows "Owner: Change"); on a
                  directory you are asked whether to also change all descendants
   c              chmod preview: what chmod(2) to a given mode would leave of
