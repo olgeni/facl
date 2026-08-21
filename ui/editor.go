@@ -306,8 +306,12 @@ func (ed *editor) View() string {
 	b.WriteString(mark(focus(rowInherited)) + label("") + checkbox(ed.entry.Flags&acl.Inherited != 0) +
 		" Inherited from parent" + styleMuted.Render(" (I flag, informational)") + "\n\n")
 
-	// Permission grid
-	leftW := 30
+	// Permission grid: the basic column only needs room for "[x] Read & execute",
+	// the advanced one for "[x] Traverse folder / execute file".
+	leftW, rightW := 22, 36
+	if ed.width < 100 {
+		rightW = 32
+	}
 	b.WriteString("  " + fit("", 12) + styleHeader.Render("Basic permissions") + strings.Repeat(" ", leftW-len("Basic permissions")) +
 		styleHeader.Render("Advanced permissions") + "\n")
 	for i, pi := range acl.PermTable {
@@ -327,9 +331,9 @@ func (ed *editor) View() string {
 		right := checkbox(ed.entry.Perms&pi.Perm != 0) + " " + pi.Label
 		detail := styleMuted.Render(fmt.Sprintf("  %c %s", pi.Short, pi.Long))
 		if onRow && ed.col == 1 {
-			right = styleSelected.Render(fit(right, 32))
+			right = styleSelected.Render(fit(right, rightW))
 		} else {
-			right = fit(right, 32)
+			right = fit(right, rightW)
 		}
 		b.WriteString(mark(onRow) + fit("", 12) + left + right + detail + "\n")
 	}
