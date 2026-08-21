@@ -1,0 +1,51 @@
+#compdef facl
+# zsh completion for facl(1). Install as _facl somewhere in $fpath
+# (e.g. /usr/local/share/zsh/site-functions/_facl).
+
+_facl_templates() {
+  local -a names
+  names=(${(f)"$(facl -templates 2>/dev/null | awk 'NR > 1 { print "@" $1 }')"})
+  (( $#names )) && _describe -t templates 'saved template' names
+}
+
+_facl_set() {
+  _facl_templates
+  _message -e acl 'ACL in setfacl(1) syntax (user:NAME:perms:flags:allow,...) or @TEMPLATE'
+}
+
+_facl_principal() {
+  if compset -P 'user:'; then
+    _users
+  elif compset -P 'group:'; then
+    _groups
+  else
+    compadd -S '' -- 'user:' 'group:'
+    _users
+  fi
+}
+
+_facl_chown() {
+  if compset -P '*:'; then
+    _groups
+  else
+    _users -S ':' -q
+  fi
+}
+
+_arguments -s \
+  '-version[print version and exit]' \
+  '-mouse[enable mouse support in the TUI (m toggles it at runtime)]' \
+  '-set[ACL to apply, non-interactively (setfacl syntax or @TEMPLATE)]:ACL:_facl_set' \
+  '-save[save the ACL of the first path as a template]:template name:' \
+  '-templates[list saved templates]' \
+  '-audit[report inheritance drift under each directory (exit 3 if any)]' \
+  '-fix[with -audit: repair the drift by propagating]' \
+  '-scope[with -set, on directories]:scope:(this propagate replace)' \
+  '-n[dry run: print the commands (or the current ACLs) and change nothing]' \
+  '-y[with -set: apply without asking]' \
+  '-effective[print the effective access of a user or group]:principal:_facl_principal' \
+  '-chmod[print the ACL a chmod to MODE would leave behind]:mode (octal or symbolic, e.g. 750, u+rwX):' \
+  '-chown[change ownership (USER, :GROUP or USER:GROUP)]:owner:_facl_chown' \
+  '-R[with -chown: also change the ownership of all descendants]' \
+  '-json[JSON output for -n, -effective and -audit]' \
+  '*:path:_files'
