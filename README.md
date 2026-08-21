@@ -10,7 +10,8 @@ before running them.
 
 ```
 go build -o facl . && ./facl /some/zfs/path
-go test ./...          # unit tests + kernel-backed integration tests
+./facl /srv/a /srv/b /srv/c.txt   # edit one ACL and apply it to all of them
+go test ./...                     # unit tests + kernel-backed integration tests
 ```
 
 ## Main screen
@@ -27,6 +28,7 @@ go test ./...          # unit tests + kernel-backed integration tests
 | `i` | inheritance: convert inherited (`I`) entries to explicit ones, or drop them |
 | `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
 | `E` | effective access: what a user or group can do here (see below) |
+| `f` | with several paths: list the selection and which ACLs differ |
 | `r` | reload from disk |
 | `?` | help, `q` quit |
 
@@ -64,6 +66,15 @@ is `not granted` (NFSv4 implicit deny). The owner's kernel-implied bits
 superuser's privileges are shown as such. This mirrors `zfs_zaccess()` /
 `vaccess_acl_nfs4()`, and is checked against `access(2)` in the integration
 tests.
+
+## Several paths
+
+`facl a b c…` loads the ACL of the first path and applies the edited ACL to
+all of them (the header shows how many of the others currently differ; `f`
+lists them). Regular files get the ACL without inheritance flags (inherit-only
+entries are dropped for them). A path inside another selected directory is set
+exactly as edited — its own plan takes precedence over the outer directory's
+propagation — and every path is changed exactly once.
 
 ## Apply scopes (directories)
 
@@ -104,7 +115,8 @@ replacement is atomic per file and the preview shows exactly what will run.
   6 creation modes × file/dir (including grandchildren and
   `aclinherit=restricted` stripping), using the dataset's real properties; diff scripts apply exactly; propagate/replace plans are
   correct and idempotent; symlinks are skipped; effective access for the
-  current user agrees with `access(2)` for a set of allow/deny shapes.
+  current user agrees with `access(2)` for a set of allow/deny shapes;
+  multi-target plans touch each path once with explicit targets winning.
 * `ui` package: drives the bubbletea model with synthetic key presses
   (navigation, reorder, undo, editor, picker, apply flow, rendering at
   60–140 columns).

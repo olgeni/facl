@@ -56,7 +56,7 @@ func testModel(t *testing.T, isDir bool, entries string) *Model {
 	if isDir {
 		mode = 0755
 	}
-	m.Update(loadedMsg{info: &acl.FileInfo{Path: "/tmp/x", Owner: "olgeni", Group: "olgeni", Mode: fsMode(mode, isDir), IsDir: isDir, ACL: a}, props: acl.ZFSDefaults})
+	m.Update(loadedMsg{infos: []acl.FileInfo{{Path: "/tmp/x", Owner: "olgeni", Group: "olgeni", Mode: fsMode(mode, isDir), IsDir: isDir, ACL: a}}, props: acl.ZFSDefaults})
 	m.Update(principalsMsg{users: []acl.Principal{{Tag: acl.TagUser, Name: "root", ID: 0}}, groups: []acl.Principal{{Tag: acl.TagGroup, Name: "wheel", ID: 0}}})
 	return m
 }
@@ -483,5 +483,70 @@ func TestEffectiveAccessScreen(t *testing.T) {
 	press(m2, "E", "esc")
 	if m2.scr != scrMain {
 		t.Fatalf("scr after aborted picker = %v", m2.scr)
+	}
+}
+
+func TestMultipleTargets(t *testing.T) {
+	dirACL, _ := acl.ParseACL("user:root:rwx:fdi:allow,group:wheel:r:fd:allow," + trivialDir)
+	fileACL := acl.TrivialFromMode(0644)
+	m := New("/tmp/d", "/tmp/f", "/tmp/g")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.Update(loadedMsg{infos: []acl.FileInfo{
+		{Path: "/tmp/d", Owner: "olgeni", Group: "olgeni", Mode: fsMode(0755, true), IsDir: true, ACL: dirACL},
+		{Path: "/tmp/f", Owner: "olgeni", Group: "olgeni", Mode: fsMode(0644, false), ACL: fileACL},
+		{Path: "/tmp/g", Owner: "olgeni", Group: "olgeni", Mode: fsMode(0644, false), ACL: acl.ForFile(dirACL, 0644)},
+	}, props: acl.ZFSDefaults})
+	m.Update(principalsMsg{})
+	v := m.View()
+	for _, want := range []string{"/tmp/d (+2 more)", "3 objects (1 directories, 2 files)", "2 differ", "Applies to"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("view lacks %q:\n%s", want, v)
+		}
+	}
+	// f lists the selection
+	press(m, "f")
+	if m.scr != scrFiles {
+		t.Fatalf("scr = %v", m.scr)
+	}
+	v = m.View()
+	if !strings.Contains(v, "/tmp/f") || !strings.Contains(v, "differs") || !strings.Contains(v, "(edited)") {
+		t.Fatalf("files view:\n%s", v)
+	}
+	press(m, "esc")
+	// edit: remove the second entry, then apply → scope form (there is a dir)
+	press(m, "down", "d", "A")
+	if m.scr != scrForm {
+		t.Fatalf("scr = %v, want scope form", m.scr)
+	}
+	cmd := press(m, "enter") // "this folder only"
+	if m.scr != scrBusy || cmd == nil {
+		t.Fatalf("scr = %v, cmd nil=%v", m.scr, cmd == nil)
+	}
+	m.Update(cmd())
+	if m.scr != scrPlan {
+		t.Fatalf("scr = %v, want plan", m.scr)
+	}
+	if len(m.plan.Steps) != 3 {
+		t.Fatalf("steps = %d", len(m.plan.Steps))
+	}
+	for _, s := range m.plan.Steps[1:] {
+		if err := s.New.Validate(false); err != nil {
+			t.Fatalf("%s: file ACL invalid: %v (%s)", s.Path, err, s.New)
+		}
+		if strings.Contains(s.New.String(), ":fd") || strings.Contains(s.New.String(), ":f") {
+			t.Fatalf("%s: inheritance flags left on a file: %s", s.Path, s.New)
+		}
+	}
+	if !strings.Contains(m.View(), "Targets: 3 objects") {
+		t.Fatalf("plan view lacks targets line:\n%s", m.View())
+	}
+	// a single target has no selection line and f does nothing
+	m1 := testModel(t, false, "everyone@:r::allow")
+	if strings.Contains(m1.View(), "Selection:") {
+		t.Fatal("single target shows selection line")
+	}
+	press(m1, "f")
+	if m1.scr != scrMain {
+		t.Fatal("f on a single target changed screen")
 	}
 }

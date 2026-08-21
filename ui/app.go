@@ -24,11 +24,12 @@ const (
 	scrResult
 	scrHelp
 	scrEffective
+	scrFiles
 )
 
 type (
 	loadedMsg struct {
-		info  *acl.FileInfo
+		infos []acl.FileInfo
 		props acl.FSProps
 		err   error
 	}
@@ -45,9 +46,11 @@ type (
 
 // Model is the root bubbletea model.
 type Model struct {
-	path    string
-	info    *acl.FileInfo
-	props   acl.FSProps // inheritance semantics of the file system
+	path    string          // first (primary) target
+	paths   []string        // all targets
+	targets []*acl.FileInfo // loaded targets, same order as paths
+	info    *acl.FileInfo   // the primary target (targets[0])
+	props   acl.FSProps     // inheritance semantics of the file system
 	cur     acl.ACL
 	history []acl.ACL
 	cursor  int
@@ -88,9 +91,42 @@ type Model struct {
 	quitting bool
 }
 
-// New returns the root model for path.
-func New(path string) *Model {
-	return &Model{path: path, width: 80, height: 24, editIndex: -1}
+// New returns the root model for one or more paths. With several paths,
+// the ACL of the first one is edited and applied to all of them.
+func New(paths ...string) *Model {
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+	return &Model{path: paths[0], paths: paths, width: 80, height: 24, editIndex: -1}
+}
+
+// label names the selection: the primary path, plus "(+N more)".
+func (m *Model) label() string {
+	if len(m.paths) > 1 {
+		return fmt.Sprintf("%s (+%d more)", m.path, len(m.paths)-1)
+	}
+	return m.path
+}
+
+// anyDir reports whether any target is a directory.
+func (m *Model) anyDir() bool {
+	for _, t := range m.targets {
+		if t.IsDir {
+			return true
+		}
+	}
+	return false
+}
+
+// differing counts the targets whose ACL differs from the primary one.
+func (m *Model) differing() int {
+	n := 0
+	for _, t := range m.targets[1:] {
+		if !t.ACL.Equal(m.info.ACL) {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -98,14 +134,14 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) load() tea.Cmd {
-	path := m.path
+	paths := m.paths
 	return func() tea.Msg {
-		info, err := acl.Load(path)
+		infos, err := acl.LoadMany(paths)
 		var props acl.FSProps
 		if err == nil {
-			props = acl.DetectProps(path)
+			props = acl.DetectProps(paths[0])
 		}
-		return loadedMsg{info, props, err}
+		return loadedMsg{infos, props, err}
 	}
 }
 
@@ -178,9 +214,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scr = scrMain
 			return m, nil
 		}
-		m.info = msg.info
+		m.targets = m.targets[:0]
+		for i := range msg.infos {
+			m.targets = append(m.targets, &msg.infos[i])
+		}
+		m.info = m.targets[0]
 		m.props = msg.props
-		m.cur = msg.info.ACL.Clone()
+		m.cur = m.info.ACL.Clone()
 		m.history = nil
 		m.clampCursor()
 		m.scr = scrMain
@@ -262,8 +302,46 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
+	case scrFiles:
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "esc", "q", "f", "enter":
+				m.scr = scrMain
+				return m, nil
+			}
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
 	}
 	return m, nil
+}
+
+// filesText lists the selected targets and whether their current ACL is
+// the one being edited.
+func (m *Model) filesText() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d objects selected. The ACL being edited was loaded from the first one; applying sets it on all of them\n", len(m.targets))
+	b.WriteString("(regular files get it without inheritance flags; inherit-only entries are dropped for them).\n\n")
+	for i, t := range m.targets {
+		kind := "file"
+		if t.IsDir {
+			kind = "dir "
+		}
+		state := styleOK.Render("same ACL")
+		if i == 0 {
+			state = styleMuted.Render("(edited)")
+		} else if !t.ACL.Equal(m.info.ACL) {
+			state = styleWarn.Render("differs ")
+		}
+		fmt.Fprintf(&b, "%s %s %s %04o  %s\n", styleFocus.Render(fmt.Sprintf("%3d", i)), kind, state, t.Mode.Perm(), fitLeft(t.Path, m.width-26))
+		if i > 0 && !t.ACL.Equal(m.info.ACL) {
+			for _, line := range strings.Split(strings.TrimRight(t.ACL.Lines(), "\n"), "\n") {
+				b.WriteString("          " + styleMuted.Render(line) + "\n")
+			}
+		}
+	}
+	return b.String()
 }
 
 func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -307,7 +385,7 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.editIndex = m.cursor
-		m.editor = newEditor(m.path, m.info.IsDir, m.cur[m.cursor], m.width, m.height)
+		m.editor = newEditor(m.label(), m.anyDir(), m.cur[m.cursor], m.width, m.height)
 		m.editor.props = m.props
 		m.scr = scrEditor
 	case "a":
@@ -315,10 +393,10 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.editInsertAt = min(m.cursor+1, len(m.cur))
 		e := acl.NewEntry(acl.TagEveryone)
 		e.Perms = acl.ReadSet | acl.Synchronize
-		if m.info.IsDir {
+		if m.anyDir() {
 			e.SetAppliesTo(acl.ThisFolderSubfoldersFiles)
 		}
-		m.editor = newEditor(m.path, m.info.IsDir, e, m.width, m.height)
+		m.editor = newEditor(m.label(), m.anyDir(), e, m.width, m.height)
 		m.editor.props = m.props
 		m.scr = scrEditor
 		return m, m.pickPrincipal()
@@ -403,6 +481,12 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.startApply()
 	case "E":
 		return m, m.pickIdentity()
+	case "f":
+		if len(m.targets) > 1 {
+			m.vp.SetContent(m.filesText())
+			m.vp.GotoTop()
+			m.scr = scrFiles
+		}
 	}
 	m.clampCursor()
 	return m, nil
@@ -590,16 +674,16 @@ func (m *Model) startApply() tea.Cmd {
 		m.setStatus("No pending changes")
 		return nil
 	}
-	if err := m.cur.Validate(m.info.IsDir); err != nil {
+	if err := m.cur.Validate(m.anyDir()); err != nil {
 		m.setError(err.Error())
 		return nil
 	}
-	if !m.info.IsDir {
+	if !m.anyDir() {
 		m.scope = acl.ScopeThisOnly
 		return m.buildPlan()
 	}
 	m.formVals.scope = int(acl.ScopeThisOnly)
-	return m.openForm(scopeForm(fitLeft(m.path, min(m.width, 110)-40), &m.formVals.scope), func(m *Model) tea.Cmd {
+	return m.openForm(scopeForm(fitLeft(m.label(), min(m.width, 110)-40), &m.formVals.scope), func(m *Model) tea.Cmd {
 		m.scope = acl.Scope(m.formVals.scope)
 		return m.buildPlan()
 	}, nil)
@@ -608,9 +692,9 @@ func (m *Model) startApply() tea.Cmd {
 func (m *Model) buildPlan() tea.Cmd {
 	m.scr = scrBusy
 	m.busyMsg = "Computing changes…"
-	info, cur, scope, props := m.info, m.cur.Clone(), m.scope, m.props
+	targets, cur, scope, props := append([]*acl.FileInfo{}, m.targets...), m.cur.Clone(), m.scope, m.props
 	return func() tea.Msg {
-		p, err := acl.BuildPlan(info, cur, scope, props)
+		p, err := acl.BuildPlanMulti(targets, cur, scope, props)
 		return planBuiltMsg{p, err}
 	}
 }
@@ -646,6 +730,9 @@ func (m *Model) planText() string {
 	var b strings.Builder
 	changed := p.Changed()
 	fmt.Fprintf(&b, "%s\n", styleHeader.Render("Scope: "+m.scope.String()))
+	if len(m.targets) > 1 {
+		fmt.Fprintf(&b, "%s %d objects (regular files get the ACL without inheritance flags)\n", styleLabel.Render("Targets:"), len(m.targets))
+	}
 	if m.scope != acl.ScopeThisOnly {
 		fmt.Fprintf(&b, "%s %s\n", styleLabel.Render("Inheritance:"), p.Props.String())
 		fmt.Fprintf(&b, "%s\n", styleMuted.Render("  "+p.Props.Describe()))
@@ -708,6 +795,8 @@ func (m *Model) View() string {
 		return m.frame("Help", m.vp.View(), helpLine("esc/q", "back", "↑↓", "scroll"))
 	case scrEffective:
 		return m.frame("Effective access", m.vp.View(), helpLine("E/enter", "another user or group", "esc", "back", "↑↓", "scroll"))
+	case scrFiles:
+		return m.frame("Selected objects", m.vp.View(), helpLine("esc/f", "back", "↑↓", "scroll"))
 	case scrBusy:
 		return m.frame("Working", "\n  "+m.busyMsg+"\n", "")
 	}
@@ -715,22 +804,22 @@ func (m *Model) View() string {
 }
 
 func (m *Model) formView() string {
-	title := styleTitle.Width(m.width).Render("facl — " + fitLeft(m.path, m.width-9))
+	title := styleTitle.Width(m.width).Render("facl — " + fitLeft(m.label(), m.width-9))
 	return title + "\n\n" + m.form.View()
 }
 
 func (m *Model) frame(title, body, help string) string {
-	t := styleTitle.Width(m.width).Render("facl — " + title + " — " + fitLeft(m.path, m.width-len([]rune(title))-12))
+	t := styleTitle.Width(m.width).Render("facl — " + title + " — " + fitLeft(m.label(), m.width-len([]rune(title))-12))
 	return t + "\n" + body + "\n" + help
 }
 
 func (m *Model) mainView() string {
 	if m.info == nil {
-		return styleTitle.Width(m.width).Render("facl") + "\n\n  Loading " + m.path + "…\n"
+		return styleTitle.Width(m.width).Render("facl") + "\n\n  Loading " + m.label() + "…\n"
 	}
 	var b strings.Builder
 	const titlePrefix = "Advanced Security Settings for "
-	b.WriteString(styleTitle.Width(m.width).Render(titlePrefix+fitLeft(m.path, m.width-len(titlePrefix)-2)) + "\n")
+	b.WriteString(styleTitle.Width(m.width).Render(titlePrefix+fitLeft(m.label(), m.width-len(titlePrefix)-2)) + "\n")
 	kind := "file"
 	if m.info.IsDir {
 		kind = "directory"
@@ -741,7 +830,22 @@ func (m *Model) mainView() string {
 		styleMuted.Render(info) + "\n")
 	b.WriteString(styleLabel.Render(" Owner: ") + styleValue.Render(m.info.Owner) +
 		styleLabel.Render("   Group: ") + styleValue.Render(m.info.Group) +
-		styleMuted.Render("   "+m.props.String()) + "\n\n")
+		styleMuted.Render("   "+m.props.String()) + "\n")
+	if len(m.targets) > 1 {
+		dirs := 0
+		for _, t := range m.targets {
+			if t.IsDir {
+				dirs++
+			}
+		}
+		sel := fmt.Sprintf(" Selection: %d objects (%d directories, %d files) — ACL shown is the first one's", len(m.targets), dirs, len(m.targets)-dirs)
+		if d := m.differing(); d > 0 {
+			sel += styleWarn.Render(fmt.Sprintf("; %d differ", d))
+		}
+		b.WriteString(styleMuted.Render(sel) + styleMuted.Render(" (f to list)") + "\n")
+	} else {
+		b.WriteString("\n")
+	}
 
 	hdr := " Permission entries"
 	if m.modified() {
@@ -763,7 +867,7 @@ func (m *Model) mainView() string {
 		wApplies = m.width - fixed - wPrincipal - 1
 	}
 	applyHdr := "Applies to"
-	if !m.info.IsDir {
+	if !m.anyDir() {
 		applyHdr = "Flags"
 	}
 	header := " " + fit("#", wIdx) + " " + fit("Type", wType) + " " + fit("Principal", wPrincipal) + " " + fit("Access", wAccess) + " "
@@ -788,7 +892,7 @@ func (m *Model) mainView() string {
 		if e.Flags&acl.NoPropagate != 0 {
 			applies += " (no propagate)"
 		}
-		if !m.info.IsDir {
+		if !m.anyDir() {
 			applies = e.Flags.Short()
 		} else if e.Flags&acl.InheritOnly != 0 && e.Flags&(acl.FileInherit|acl.DirInherit) == 0 {
 			applies = "invalid: " + e.Flags.Short()
@@ -844,9 +948,9 @@ func (m *Model) mainView() string {
 	return lipgloss.NewStyle().MaxWidth(m.width).Render(b.String())
 }
 
-// Run starts the TUI.
-func Run(path string) error {
-	p := tea.NewProgram(New(path), tea.WithAltScreen())
+// Run starts the TUI on one or more paths.
+func Run(paths ...string) error {
+	p := tea.NewProgram(New(paths...), tea.WithAltScreen())
 	final, err := p.Run()
 	if err != nil {
 		return err

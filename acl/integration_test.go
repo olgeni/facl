@@ -476,3 +476,66 @@ func TestIntegrationEffectiveAccessMatchesAccess2(t *testing.T) {
 		}
 	}
 }
+
+// TestIntegrationPlanMulti applies one ACL to a directory tree and, at the
+// same time, to a file inside it and a file outside it.
+func TestIntegrationPlanMulti(t *testing.T) {
+	tmp := nfs4TempDir(t)
+	props := DetectProps(tmp)
+	root := filepath.Join(tmp, "root")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(root, "inside")
+	other := filepath.Join(root, "other")
+	outside := filepath.Join(tmp, "outside")
+	for _, f := range []string{inside, other, outside} {
+		if err := os.WriteFile(f, []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newACL := mustACL(t, "user:root:rwxp:fd:allow,group:wheel:r:fi:deny,"+TrivialFromMode(0755).String())
+	var targets []*FileInfo
+	for _, p := range []string{root, inside, outside} {
+		fi, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, fi)
+	}
+	plan, err := BuildPlanMulti(targets, newACL, ScopePropagate, props)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]Step{}
+	for _, s := range plan.Steps {
+		if _, dup := paths[s.Path]; dup {
+			t.Fatalf("path planned twice: %s", s.Path)
+		}
+		paths[s.Path] = s
+	}
+	if len(paths) != 4 { // root, inside, other, outside
+		t.Fatalf("%d steps, want 4: %v", len(paths), plan.Steps)
+	}
+	if errs := plan.Execute(nil); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	// explicit file targets got the ACL adapted for files (inherit-only
+	// entry dropped, flags cleared), regardless of the propagate walk
+	wantFile := ForFile(newACL, 0644)
+	for _, f := range []string{inside, outside} {
+		if got := loadACL(t, f); !got.Equal(wantFile) {
+			t.Errorf("%s:\n got  %s\n want %s", f, got, wantFile)
+		}
+	}
+	// the non-target file inside got the propagated inherited entries
+	inh, _ := InheritEntries(newACL, false, 0644, props)
+	_, explicit := SplitInherited(TrivialFromMode(0644))
+	wantOther := append(inh, explicit...)
+	if got := loadACL(t, other); !got.Equal(wantOther) {
+		t.Errorf("other:\n got  %s\n want %s", got, wantOther)
+	}
+	if got := loadACL(t, root); !got.Equal(newACL) {
+		t.Errorf("root: %s", got)
+	}
+}

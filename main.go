@@ -16,7 +16,7 @@ const version = "0.1.0"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: facl [path]\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\".\n")
+		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n")
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -25,28 +25,26 @@ func main() {
 		fmt.Println("facl", version)
 		return
 	}
-	path := "."
-	if flag.NArg() > 1 {
-		flag.Usage()
-		os.Exit(2)
+	paths := flag.Args()
+	if len(paths) == 0 {
+		paths = []string{"."}
 	}
-	if flag.NArg() == 1 {
-		path = flag.Arg(0)
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			os.Exit(1)
+		}
+		ok, err := acl.IsNFSv4(path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			os.Exit(1)
+		}
+		if !ok {
+			fmt.Fprintf(os.Stderr, "facl: %s is not on a file system with NFSv4 ACLs (ZFS or UFS with nfsv4acls)\n", path)
+			os.Exit(1)
+		}
 	}
-	if _, err := os.Stat(path); err != nil {
-		fmt.Fprintln(os.Stderr, "facl:", err)
-		os.Exit(1)
-	}
-	ok, err := acl.IsNFSv4(path)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "facl:", err)
-		os.Exit(1)
-	}
-	if !ok {
-		fmt.Fprintf(os.Stderr, "facl: %s is not on a file system with NFSv4 ACLs (ZFS or UFS with nfsv4acls)\n", path)
-		os.Exit(1)
-	}
-	if err := ui.Run(path); err != nil {
+	if err := ui.Run(paths...); err != nil {
 		fmt.Fprintln(os.Stderr, "facl:", err)
 		os.Exit(1)
 	}

@@ -2,9 +2,11 @@ package acl
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // Scope selects how far an ACL change on a directory reaches.
@@ -172,4 +174,99 @@ func (p *Plan) Execute(progress func(done, total int)) []error {
 		}
 	}
 	return errs
+}
+
+// ForFile adapts an ACL written for a directory to a regular file: entries
+// that are inherit-only (never effective on a file) are dropped and the
+// inheritance flags are cleared from the rest; if nothing remains, the
+// trivial ACL for mode is used (a file cannot have an empty ACL).
+func ForFile(a ACL, mode fs.FileMode) ACL {
+	var out ACL
+	for _, e := range a {
+		if e.Flags&InheritOnly != 0 {
+			continue
+		}
+		e.Flags &^= InheritMask
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return TrivialFromMode(mode)
+	}
+	return out
+}
+
+// BuildPlanMulti plans the same newACL on several targets (files and/or
+// directories). Regular files get ForFile(newACL). Directories are planned
+// like BuildPlan with the given scope. When a target lies inside another
+// target's tree, the explicit target (and its own subtree plan) wins over
+// what the outer walk would have done, so every path is changed exactly
+// once.
+func BuildPlanMulti(targets []*FileInfo, newACL ACL, scope Scope, props FSProps) (*Plan, error) {
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no targets")
+	}
+	anyDir := false
+	for _, t := range targets {
+		anyDir = anyDir || t.IsDir
+	}
+	if err := newACL.Validate(anyDir); err != nil {
+		return nil, err
+	}
+	type tp struct {
+		t    *FileInfo
+		plan *Plan
+	}
+	plans := make([]tp, 0, len(targets))
+	for _, t := range targets {
+		a := newACL
+		if !t.IsDir {
+			a = ForFile(newACL, t.Mode)
+		}
+		p, err := BuildPlan(t, a, scope, props)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", t.Path, err)
+		}
+		plans = append(plans, tp{t, p})
+	}
+	// deeper targets first, so that a nested target's own plan takes
+	// precedence over the outer target's walk; ties keep input order
+	sort.SliceStable(plans, func(i, j int) bool {
+		return strings.Count(filepath.Clean(plans[i].t.Path), string(filepath.Separator)) >
+			strings.Count(filepath.Clean(plans[j].t.Path), string(filepath.Separator))
+	})
+	out := &Plan{Props: props}
+	seen := map[string]bool{}
+	for _, p := range plans {
+		for _, s := range p.plan.Steps {
+			key := filepath.Clean(s.Path)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out.Steps = append(out.Steps, s)
+		}
+		for _, s := range p.plan.Skipped {
+			if !seen["skip:"+s] {
+				seen["skip:"+s] = true
+				out.Skipped = append(out.Skipped, s)
+			}
+		}
+		out.Errors = append(out.Errors, p.plan.Errors...)
+	}
+	// keep the targets' own steps first, in input order, for readability
+	rank := map[string]int{}
+	for i, t := range targets {
+		if _, ok := rank[filepath.Clean(t.Path)]; !ok {
+			rank[filepath.Clean(t.Path)] = i
+		}
+	}
+	sort.SliceStable(out.Steps, func(i, j int) bool {
+		ri, oki := rank[filepath.Clean(out.Steps[i].Path)]
+		rj, okj := rank[filepath.Clean(out.Steps[j].Path)]
+		if oki != okj {
+			return oki
+		}
+		return oki && ri < rj
+	})
+	return out, nil
 }

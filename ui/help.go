@@ -16,6 +16,8 @@ Main screen
   A / ctrl+s     apply (choose scope, preview the setfacl commands, confirm)
   E              effective access: what a given user or group can do here
                  (evaluated against the ACL as currently edited)
+  f              with several paths on the command line: list the selected
+                 objects and whether their current ACL matches the edited one
   r              reload from disk (discards pending changes)
   ?              this help            q / ctrl+c   quit
 
@@ -34,6 +36,12 @@ Permission Entry editor
   Basic permissions (Windows-style sets): Full control = full_set,
     Modify = modify_set, Read & execute = read_set+x+s, Read = read_set+s,
     Write = write_set. Advanced permissions are the 14 NFSv4 bits.
+
+Several paths (facl a b c…)
+  The ACL of the first path is loaded and edited; applying sets it on every
+  path. Regular files get it without inheritance flags (inherit-only entries
+  are dropped for them). A path inside another selected directory is set
+  exactly as edited, not as the outer directory's propagation would have it.
 
 Apply scopes (directories)
   This folder only       one setfacl run on this path.
