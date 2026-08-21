@@ -437,10 +437,23 @@ func (a ACL) Equal(b ACL) bool {
 	return true
 }
 
+// The FreeBSD kernel's ACL size limits. An NFSv4 ACL may hold up to
+// ACL_MAX_ENTRIES (<sys/acl.h>) entries in memory, but both ZFS and UFS
+// refuse to set one that chmod(2) could not rewrite: it may split every entry
+// in two and append the six canonical ones, so acl_cnt*2+6 must not exceed
+// ACL_MAX_ENTRIES (zfs_freebsd_setacl, ufs_setacl; the kernel returns ENOSPC).
+const (
+	KernelMaxEntries = 254                        // ACL_MAX_ENTRIES
+	MaxEntries       = (KernelMaxEntries - 6) / 2 // 124: the most setfacl can set
+)
+
 // Validate reports problems that would make setfacl/the kernel reject the ACL.
 func (a ACL) Validate(isDir bool) error {
 	if len(a) == 0 {
 		return fmt.Errorf("an NFSv4 ACL must contain at least one entry")
+	}
+	if len(a) > MaxEntries {
+		return fmt.Errorf("%d entries: FreeBSD accepts at most %d per NFSv4 ACL (ACL_MAX_ENTRIES is %d and chmod(2) needs room to split every entry and add the six canonical ones; setfacl would fail with ENOSPC)", len(a), MaxEntries, KernelMaxEntries)
 	}
 	for i, e := range a {
 		if e.Tag.HasQualifier() && e.Name == "" && e.ID < 0 {

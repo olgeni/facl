@@ -365,6 +365,20 @@ func TestDiffRandomized(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
+	// the kernel's entry limit: 124 is fine, 125 is refused with a clear message
+	big := make(ACL, 0, MaxEntries+1)
+	for i := 0; i < MaxEntries; i++ {
+		e := NewEntry(TagUser)
+		e.ID, e.Name, e.Perms = 10000+i, "", ReadData
+		big = append(big, e)
+	}
+	if err := big.Validate(true); err != nil {
+		t.Errorf("%d entries should validate: %v", MaxEntries, err)
+	}
+	big = append(big, NewEntry(TagEveryone))
+	if err := big.Validate(true); err == nil || !strings.Contains(err.Error(), "at most 124") {
+		t.Errorf("%d entries: err = %v, want the ACL_MAX_ENTRIES message", MaxEntries+1, err)
+	}
 	if err := (ACL{}).Validate(true); err == nil {
 		t.Error("empty ACL should be invalid")
 	}

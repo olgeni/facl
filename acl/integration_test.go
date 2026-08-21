@@ -718,3 +718,33 @@ func TestIntegrationAudit(t *testing.T) {
 		t.Fatal("audit of a file accepted")
 	}
 }
+
+// The kernel refuses ACLs that leave chmod(2) no room to split entries:
+// MaxEntries is exactly what setfacl can set, one more is ENOSPC.
+func TestIntegrationMaxEntriesMatchesKernel(t *testing.T) {
+	dir := nfs4TempDir(t)
+	f := filepath.Join(dir, "f")
+	if err := os.WriteFile(f, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	entries := func(n int) string {
+		parts := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			parts = append(parts, fmt.Sprintf("user:%d:r::allow", 10000+i))
+		}
+		return strings.Join(parts, ",")
+	}
+	if err := RunSetfacl([]string{"-b", "-a", "0", entries(MaxEntries - 3)}, []string{f}); err != nil {
+		t.Fatalf("%d entries should be accepted: %v", MaxEntries, err)
+	}
+	if got := len(loadACL(t, f)); got != MaxEntries {
+		t.Fatalf("got %d entries, want %d", got, MaxEntries)
+	}
+	err := RunSetfacl([]string{"-b", "-a", "0", entries(MaxEntries - 2)}, []string{f})
+	if err == nil || !strings.Contains(err.Error(), "No space left on device") {
+		t.Fatalf("%d entries: err = %v, want ENOSPC", MaxEntries+1, err)
+	}
+	if err := (ACL(make([]Entry, MaxEntries+1))).Validate(false); err == nil {
+		t.Error("Validate accepted more than MaxEntries")
+	}
+}

@@ -837,6 +837,10 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.editor.props = m.props
 		m.scr = scrEditor
 	case "a":
+		if len(m.cur) >= acl.MaxEntries {
+			m.setError(fmt.Sprintf("The ACL already has %d entries, the most the kernel accepts", acl.MaxEntries))
+			return m, nil
+		}
 		m.editIndex = -1
 		m.editInsertAt = min(m.cursor+1, len(m.cur))
 		e := acl.NewEntry(acl.TagEveryone)
