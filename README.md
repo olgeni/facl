@@ -11,6 +11,7 @@ before running them.
 ![main screen](doc/main.png)
 
 ```
+pkg install facl                              # FreeBSD port: sysutils/facl
 go install github.com/olgeni/facl@latest      # or: go build -o facl .
 facl /some/zfs/path
 ./facl /srv/a /srv/b /srv/c.txt   # edit one ACL and apply it to all of them
