@@ -916,3 +916,19 @@ func TestMouse(t *testing.T) {
 		t.Fatal("m did not disable the mouse")
 	}
 }
+
+func TestCtrlZSuspends(t *testing.T) {
+	m := testModel(t, false, "everyone@:r::allow")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlZ})
+	if cmd == nil {
+		t.Fatal("ctrl+z produced no command")
+	}
+	if _, ok := cmd().(tea.SuspendMsg); !ok {
+		t.Fatalf("ctrl+z command = %T, want SuspendMsg", cmd())
+	}
+	// resume is harmless
+	m.Update(tea.ResumeMsg{})
+	if m.scr != scrMain || m.quitting {
+		t.Fatal("resume changed state")
+	}
+}

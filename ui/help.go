@@ -36,6 +36,7 @@ Main screen
                  editor click checkboxes/radios/OK/Cancel; hold shift to
                  select text while the mouse is on
   ?              this help            q / ctrl+c   quit
+  ctrl+z         suspend (fg to come back)
 
 Permission Entry editor
   Principal      owner@, group@, everyone@, user:NAME, group:NAME

@@ -285,10 +285,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp.GotoTop()
 		m.scr = scrResult
 		return m, nil
+	case tea.ResumeMsg:
+		// back from ^Z: the terminal was restored by bubbletea; just repaint
+		return m, nil
 	case tea.KeyMsg:
-		if msg.String() == "ctrl+c" {
+		switch msg.String() {
+		case "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit
+		case "ctrl+z":
+			// raw mode swallows SIGTSTP; ask bubbletea to suspend us properly
+			// (it restores the terminal, stops the process, and re-enters
+			// raw mode on fg, delivering ResumeMsg)
+			return m, tea.Suspend
 		}
 	}
 
