@@ -24,7 +24,7 @@ man ./facl.1                      # manual page
 |-----|--------|
 | `↑/↓` `j/k` `pgup/pgdn` `home/end` | move |
 | `enter` / `e` | edit entry |
-| `a` | add entry (principal picker first; inserted after the cursor) |
+| `a` | add entry (principal picker first; inserted after the cursor; the kernel takes at most 124 entries per ACL) |
 | `d` / `x` / `del` | remove entry (the last entry cannot be removed — the kernel rejects empty NFSv4 ACLs) |
 | `K` / `J` (`shift+↑/↓`) | move entry up / down — order matters, first match wins |
 | `u` | undo |
@@ -118,8 +118,9 @@ register is a plain file — `$XDG_STATE_HOME/facl/yank.acl`, i.e. usually
 saved template; `-save NAME path` and `-set @NAME` do the same from the CLI,
 `-templates` lists them. The files are in `getfacl`/`setfacl -M` format with a
 comment header (where it came from, when), so `setfacl -b -M
-~/.local/state/facl/NAME.acl PATH` works without facl at all. `FACL_STATE_DIR`
-overrides the directory.
+~/.local/state/facl/NAME.acl PATH` works without facl at all (`setfacl -M`
+reads at most 1023 bytes; facl itself does not go through `-M`).
+`FACL_STATE_DIR` overrides the directory.
 
 ## Drift audit
 
@@ -197,11 +198,42 @@ facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together wi
 facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
 facl -templates                         # list templates
 facl -audit [-fix [-n|-y]] dir...       # inheritance drift report (exit 3 if any) / repair
+facl -json [-n|-effective ID|-audit] path... # the same three reports as one JSON document
 ```
 
 `ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
 `-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
 shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
+
+`-json` emits one document: `filesystem` (`zfs`, `aclinherit`, `aclmode`) plus
+`files` (`path`, `type`, `mode`, `owner`, `group`, `uid`, `gid`, `acl`), each
+entry as `tag`, `name`, `id`, `perms`, `flags`, `type`, `text` (the `setfacl`
+form) and `perm_names`/`flag_names`; `-effective` adds `identity` and a
+`permissions` list (`perm`, `short`, `verdict`, `granted`, `entry`,
+`entry_text`); `-audit` gives `reports` (`root`, `examined`, `clean`, `drifts`
+with `has`/`should_have`) and still exits 3 on drift. A path that is a symlink
+is followed (like `getfacl`/`setfacl` without `-h`); symlinks inside walked
+trees are skipped, never followed.
+
+## Configuration and shell completions
+
+`~/.config/facl/config` (`$XDG_CONFIG_HOME/facl/config`, or `FACL_CONFIG`)
+holds defaults for the two options that make sense as defaults, one
+`option = value` per line, `#` comments:
+
+```
+mouse = on          # -mouse by default (m still toggles it)
+scope = propagate   # default -scope for -set
+```
+
+Command-line flags override it; unknown keys are warned about, never fatal.
+
+`completions/` has `_facl` (zsh, drop it into a `$fpath` directory),
+`facl.bash` (source it, or install as
+`share/bash-completion/completions/facl`) and `facl.fish`
+(`~/.config/fish/completions/facl.fish`). They complete the options,
+`-scope` values, `user:`/`group:` principals for `-effective`, users and
+groups for `-chown` and saved templates (`@NAME`) for `-set`.
 
 ## Tests
 
@@ -236,7 +268,10 @@ The `access(2)` comparison skips when running as root.
   `ModeFromACL` matches `stat(2)` after `setfacl` and `Chmod` matches a real
   `chmod(2)` under the dataset's `aclmode`; the drift audit finds exactly the
   tampered descendants and its fix restores them; ownership plans do a real
-  recursive `chgrp`; saved templates apply with a real `setfacl -M`.
+  recursive `chgrp`; saved templates apply with a real `setfacl -M`; the
+  124-entry limit is exactly where the kernel says ENOSPC.
+* `main` package: `-json` output for the three reports against real files
+  (kernel-backed), the configuration file parser.
 * `ui` package: drives the bubbletea model with synthetic key presses
   (navigation, reorder, undo, editor, picker, apply flow, rendering at
   60–140 columns).

@@ -34,6 +34,10 @@
 .Op Fl fix Op Fl n | Fl y
 .Ar dir ...
 .Nm
+.Fl json
+.Op Fl n | Fl effective Ar principal | Fl audit
+.Ar path ...
+.Nm
 .Fl save Ar name
 .Ar path
 .Nm
@@ -81,6 +85,28 @@ strips write_acl/write_owner from inherited allow entries, and a plain
 under
 .Cm aclmode=discard
 throws the ACL away); on UFS the generic kernel rules apply.
+.Pp
+A
+.Ar path
+that is a symbolic link is followed: the ACL of its target is shown and
+changed, as
+.Xr getfacl 1
+and
+.Xr setfacl 1
+do without
+.Fl h .
+Symbolic links met while walking a tree
+.Pq propagate, replace, Fl audit , Fl chown R
+are neither followed nor touched; they are counted as skipped.
+.Pp
+The kernel accepts at most 124 entries per ACL
+.Po
+ACL_MAX_ENTRIES is 254 and
+.Xr chmod 2
+must be able to split every entry and append six more
+.Pc ;
+.Nm
+refuses to add a 125th.
 .Ss Keys
 Press
 .Ic h
@@ -224,11 +250,66 @@ as template
 .Ar name .
 .It Fl templates
 List saved templates.
+.It Fl json
+With
+.Fl n ,
+.Fl effective
+or
+.Fl audit :
+print one JSON document instead of text.
+The listing has
+.Li filesystem
+.Pq Li zfs , aclinherit , aclmode
+and
+.Li files
+.Po
+.Li path , type , mode , owner , group , uid , gid , acl
+.Pc ;
+each ACL entry has
+.Li tag , name , id , perms , flags , type , text
+.Pq the Xr setfacl 1 form
+and
+.Li perm_names , flag_names .
+.Fl effective
+adds
+.Li identity
+and a
+.Li permissions
+list
+.Pq Li perm , short , verdict , granted , entry , entry_text
+per file;
+.Fl audit
+gives
+.Li reports
+with
+.Li root , examined , clean , drifts
+.Pq Li path , type , order_only , has , should_have
+and the exit status is still 3 when drift was found.
+.Fl json
+cannot be combined with the modes that change anything.
 .It Fl version
 Print the version and exit.
 .El
+.Pp
+Defaults for
+.Fl mouse
+and
+.Fl scope
+can be set in the configuration file
+.Pq see Sx FILES ,
+one
+.Ql option = value
+per line
+.Pq Ql mouse = on , Ql scope = propagate ;
+the command line overrides it.
 .Sh ENVIRONMENT
 .Bl -tag -width FACL_STATE_DIR
+.It Ev XDG_CONFIG_HOME
+Base of the configuration directory; the configuration file is
+.Pa $XDG_CONFIG_HOME/facl/config
+.Pq default Pa ~/.config/facl/config .
+.It Ev FACL_CONFIG
+Overrides the configuration file.
 .It Ev XDG_STATE_HOME
 Base of the state directory; templates and the yank register live in
 .Pa $XDG_STATE_HOME/facl
@@ -245,6 +326,22 @@ format with a comment header, directly usable with
 .Ql setfacl -b -M FILE PATH .
 The yank register is the template named
 .Cm yank .
+Note that
+.Xr setfacl 1
+reads at most 1023 bytes from
+.Fl M ;
+.Nm
+itself does not use
+.Fl M
+and has no such limit.
+.It Pa ~/.config/facl/config
+Configuration file: defaults for
+.Fl mouse
+and
+.Fl scope .
+.It Pa completions/
+Shell completions for zsh, bash and fish in the source distribution
+.Pq Pa _facl , facl.bash , facl.fish .
 .El
 .Sh EXIT STATUS
 0 on success, 1 on error, 2 when an apply was declined at the prompt, 3 when
