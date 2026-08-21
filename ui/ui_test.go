@@ -1018,3 +1018,33 @@ func runWork(cmd tea.Cmd) tea.Msg {
 	}
 	return nil
 }
+
+func TestAddEscapeInPickerAbandonsAdd(t *testing.T) {
+	m := testModel(t, true, "everyone@:r::allow,"+trivialDir)
+	n := len(m.cur)
+	press(m, "a", "esc")
+	if m.scr != scrMain || len(m.cur) != n || m.modified() {
+		t.Fatalf("esc in the add picker: scr=%v entries=%d modified=%v", m.scr, len(m.cur), m.modified())
+	}
+	// ...but re-picking the principal of an existing entry and escaping returns to the editor
+	press(m, "enter") // edit entry 0
+	press(m, "enter") // principal row → picker
+	press(m, "esc")
+	if m.scr != scrEditor {
+		t.Fatalf("esc while re-picking: scr=%v", m.scr)
+	}
+	press(m, "esc")
+	// and once a principal was chosen for a new entry, esc in a later re-pick keeps the editor
+	press(m, "a")
+	for _, r := range "root" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrEditor {
+		t.Fatalf("after choosing: scr=%v", m.scr)
+	}
+	press(m, "enter", "esc") // principal row → picker → esc
+	if m.scr != scrEditor {
+		t.Fatalf("esc after a principal was chosen should stay in the editor: scr=%v", m.scr)
+	}
+}

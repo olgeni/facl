@@ -845,6 +845,7 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.editor = newEditor(m.label(), m.anyDir(), e, m.width, m.height)
 		m.editor.props = m.props
+		m.editor.fresh = true // no principal chosen yet: esc in the picker abandons the add
 		m.scr = scrEditor
 		return m, m.pickPrincipal()
 	case "d", "x", "delete":
@@ -1103,17 +1104,30 @@ func (m *Model) pickPrincipal() tea.Cmd {
 			return m.openForm(manualPrincipalForm(&m.formVals.str), func(m *Model) tea.Cmd {
 				m.applyPrincipalChoice()
 				return nil
-			}, func(m *Model) { m.scr = scrEditor })
+			}, (*Model).cancelPrincipalPick)
 		}
 		m.applyPrincipalChoice()
 		return nil
-	}, func(m *Model) { m.scr = scrEditor })
+	}, (*Model).cancelPrincipalPick)
+}
+
+// cancelPrincipalPick is the esc handler of the principal pickers: for a new
+// entry whose principal was never chosen it abandons the add altogether,
+// otherwise it returns to the editor.
+func (m *Model) cancelPrincipalPick() {
+	if m.editIndex < 0 && m.editor != nil && m.editor.fresh {
+		m.scr = scrMain
+		m.setStatus("Add cancelled")
+		return
+	}
+	m.scr = scrEditor
 }
 
 func (m *Model) applyPrincipalChoice() {
 	m.scr = scrEditor
 	if e, err := principalFromChoice(m.formVals.str); err == nil {
 		m.editor.SetPrincipal(e)
+		m.editor.fresh = false
 	} else {
 		m.editor.errMsg = err.Error()
 	}

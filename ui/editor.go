@@ -40,6 +40,7 @@ type editorRow struct {
 // editor is the Windows-style "Permission Entry" dialog.
 type editor struct {
 	props acl.FSProps
+	fresh bool // new entry whose principal has not been chosen yet
 
 	// screen geometry recorded by View for mouse support
 	rowLine            []int // screen line of each row (-1 if not shown)
