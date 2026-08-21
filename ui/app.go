@@ -27,6 +27,7 @@ const (
 	scrFiles
 	scrChmod
 	scrAudit
+	scrKeys
 )
 
 type (
@@ -319,7 +320,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
-	case scrHelp:
+	case scrHelp, scrKeys:
 		if k, ok := msg.(tea.KeyMsg); ok {
 			switch k.String() {
 			case "esc", "q", "?", "h", "enter":
@@ -760,9 +761,9 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp.GotoTop()
 		m.prevScr, m.scr = scrMain, scrHelp
 	case "h":
-		m.vp.SetContent(keymapText)
+		m.vp.SetContent(keymapView(m.width))
 		m.vp.GotoTop()
-		m.prevScr, m.scr = scrMain, scrHelp
+		m.prevScr, m.scr = scrMain, scrKeys
 	case "up", "k":
 		m.cursor--
 	case "down", "j":
@@ -1278,6 +1279,8 @@ func (m *Model) View() string {
 		return m.frame("Apply changes — result", m.vp.View(), helpLine("enter/esc", "back (reloads the ACL)"))
 	case scrHelp:
 		return m.frame("Help", m.vp.View(), helpLine("esc/q", "back", "↑↓", "scroll"))
+	case scrKeys:
+		return m.frame("Keys", m.vp.View(), helpLine("esc/h", "back", "?", "full help"))
 	case scrEffective:
 		return m.frame("Effective access", m.vp.View(), helpLine("E/enter", "another user or group", "esc", "back", "↑↓", "scroll"))
 	case scrFiles:

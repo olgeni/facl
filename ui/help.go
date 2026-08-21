@@ -1,5 +1,7 @@
 package ui
 
+import "strings"
+
 const helpText = `facl — NFSv4 ACL editor (getfacl/setfacl front-end)
 
 Think of the main screen as the Windows "Advanced Security Settings" dialog:
@@ -93,29 +95,85 @@ Everything is applied with setfacl -x/-a edits computed by diffing the old
 and new ACL, so each file is rewritten atomically and exactly as previewed.
 `
 
-// keymapText is the compact key reference shown by h (fits 78 columns).
-const keymapText = `Keys — main screen
+// keymap is the compact key reference shown by h.
+type keyDesc struct{ key, desc string }
 
-  ↑/↓ j/k  pgup/pgdn  home/end   move          enter / e   edit entry
-  a    add entry                              d / x / del remove entry
-  K / J (shift+↑/↓)  move entry up / down      u           undo
-  b    reset to trivial ACL (setfacl -b)      i           inheritance menu
-  A / ctrl+s  apply (scope → preview → confirm)
-  o    change owner / group                   E           effective access
-  y / p  yank / paste the ACL                 Y / P       save / pick template
-  c    chmod preview                          D           drift audit (dirs)
-  f    list the selected paths (several paths on the command line)
-  m    toggle mouse                           r           reload from disk
-  h    this key map                           ?           full help
-  ctrl+z  suspend                             q / ctrl+c  quit
+var keymapSections = []struct {
+	title string
+	keys  []keyDesc
+}{
+	{"Main screen", []keyDesc{
+		{"↑/↓ j/k", "move"},
+		{"pgup/pgdn", "page"},
+		{"home/end g/G", "first / last"},
+		{"enter / e", "edit entry"},
+		{"a", "add entry"},
+		{"d / x / del", "remove entry"},
+		{"K / J", "move entry up / down"},
+		{"u", "undo"},
+		{"b", "trivial ACL (setfacl -b)"},
+		{"i", "inheritance menu"},
+		{"A / ctrl+s", "apply"},
+		{"o", "owner / group"},
+		{"y / p", "yank / paste ACL"},
+		{"Y / P", "save / pick template"},
+		{"E", "effective access"},
+		{"c", "chmod preview"},
+		{"D", "drift audit (dirs)"},
+		{"f", "list selected paths"},
+		{"m", "toggle mouse"},
+		{"r", "reload from disk"},
+		{"h", "this key map"},
+		{"?", "full help"},
+		{"ctrl+z", "suspend"},
+		{"q / ctrl+c", "quit"},
+	}},
+	{"Entry editor", []keyDesc{
+		{"↑/↓", "move"},
+		{"tab / shift+tab", "jump section"},
+		{"←/→", "column or value"},
+		{"space / enter", "toggle / activate"},
+		{"ctrl+s / f10", "OK"},
+		{"esc", "cancel"},
+	}},
+	{"Other screens", []keyDesc{
+		{"↑/↓", "scroll"},
+		{"enter", "confirm / act"},
+		{"esc", "back"},
+	}},
+}
 
-Keys — entry editor
-
-  ↑/↓ tab/shift+tab  move / jump section     ←/→         column or value
-  space / enter      toggle / activate       ctrl+s / f10  OK
-  esc                cancel
-
-Keys — other screens
-
-  ↑/↓  scroll        enter  act (apply, fix, take, pick…)   esc  back
-`
+// keymapView renders the key map in aligned columns: two side by side when
+// width allows, one otherwise.
+func keymapView(width int) string {
+	const kw, dw = 15, 26
+	col := kw + 1 + dw
+	cols := 1
+	if width >= 2*col+6 {
+		cols = 2
+	}
+	var b strings.Builder
+	for si, sec := range keymapSections {
+		if si > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(styleHeader.Render(sec.title) + "\n")
+		rows := (len(sec.keys) + cols - 1) / cols
+		for r := 0; r < rows; r++ {
+			line := " "
+			for c := 0; c < cols; c++ {
+				i := c*rows + r
+				if i >= len(sec.keys) {
+					break
+				}
+				k := sec.keys[i]
+				line += " " + styleHelpKey.Render(fit(k.key, kw)) + " " + fit(k.desc, dw)
+				if c < cols-1 {
+					line += "  "
+				}
+			}
+			b.WriteString(strings.TrimRight(line, " ") + "\n")
+		}
+	}
+	return b.String()
+}

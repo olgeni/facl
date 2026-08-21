@@ -937,18 +937,23 @@ func TestCtrlZSuspends(t *testing.T) {
 func TestKeymapPopupAndNarrowFooter(t *testing.T) {
 	m := testModel(t, true, "everyone@:r::allow,"+trivialDir)
 	press(m, "h")
-	if m.scr != scrHelp || !strings.Contains(m.View(), "Keys — main screen") {
+	if m.scr != scrKeys || !strings.Contains(m.View(), "Main screen") || !strings.Contains(m.View(), "drift audit") {
 		t.Fatalf("h: scr=%v", m.scr)
 	}
 	press(m, "h")
 	if m.scr != scrMain {
 		t.Fatalf("h again should close: scr=%v", m.scr)
 	}
-	// every key-map line fits in 78 columns
-	for _, line := range strings.Split(keymapText, "\n") {
-		if n := len([]rune(line)); n > 78 {
-			t.Errorf("keymap line too long (%d): %q", n, line)
+	// the key map never exceeds the terminal width: two columns wide, one narrow
+	for _, w := range []int{60, 80, 100, 120} {
+		for _, line := range strings.Split(keymapView(w), "\n") {
+			if n := lipglossWidth(line); n > w {
+				t.Errorf("width %d: keymap line too long (%d): %q", w, n, line)
+			}
 		}
+	}
+	if strings.Count(keymapView(120), "\n") >= strings.Count(keymapView(60), "\n") {
+		t.Error("wide key map should use two columns (fewer lines)")
 	}
 	// narrow footer: no line wider than the terminal
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
