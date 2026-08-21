@@ -590,3 +590,63 @@ func TestPickerFilterLandsOnFirstMatch(t *testing.T) {
 		t.Fatalf("effective picker: scr=%v id=%+v", m.scr, m.effID)
 	}
 }
+
+func TestChmodPreview(t *testing.T) {
+	m := testModel(t, true, "user:root:rwx:fd:allow,"+trivialDir)
+	if !strings.Contains(m.View(), "chmod discards") {
+		t.Fatal("aclmode=discard warning missing from header")
+	}
+	press(m, "c")
+	if m.scr != scrForm {
+		t.Fatalf("scr = %v, want form", m.scr)
+	}
+	for _, r := range "750" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrChmod {
+		t.Fatalf("scr = %v, want chmod screen", m.scr)
+	}
+	v := m.View()
+	for _, want := range []string{"chmod", "0750", "1 user/group entries would be lost", "owner@:rwx"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("view lacks %q:\n%s", want, v)
+		}
+	}
+	if !m.chmodACL.Equal(acl.TrivialFromMode(0750)) {
+		t.Fatalf("chmodACL = %s", m.chmodACL)
+	}
+	// enter takes it as the current edit (undoable)
+	press(m, "enter")
+	if m.scr != scrMain || !m.cur.Equal(acl.TrivialFromMode(0750)) || !m.modified() {
+		t.Fatalf("take as edit: scr=%v cur=%s", m.scr, m.cur)
+	}
+	press(m, "u")
+	if m.modified() {
+		t.Fatal("undo did not restore")
+	}
+	// passthrough keeps user entries
+	m.props = acl.FSProps{ZFS: true, Inherit: acl.InheritRestricted, Mode: acl.ACLModePassthrough}
+	press(m, "c")
+	for _, r := range "g-w,o-rx" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if !strings.Contains(m.View(), "User/group entries are kept") || !strings.Contains(m.View(), "passthrough") || !strings.Contains(m.View(), "0750") {
+		t.Fatalf("passthrough view:\n%s", m.View())
+	}
+	press(m, "esc")
+	// invalid mode is rejected by the form (stays in the form)
+	press(m, "c")
+	for _, r := range "u+q" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrForm {
+		t.Fatalf("invalid mode accepted: scr=%v", m.scr)
+	}
+	press(m, "esc")
+	if m.scr != scrChmod {
+		t.Fatalf("esc from form should return to the last chmod screen, got %v", m.scr)
+	}
+}

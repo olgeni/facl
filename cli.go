@@ -1,0 +1,193 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/olgeni/facl/acl"
+)
+
+// cliOptions are the non-interactive flags.
+type cliOptions struct {
+	set       string // ACL to apply (setfacl syntax)
+	scope     string
+	dryRun    bool
+	yes       bool
+	effective string
+	chmod     string
+}
+
+func (o cliOptions) nonInteractive() bool {
+	return o.set != "" || o.effective != "" || o.chmod != "" || o.dryRun
+}
+
+// runCLI executes the non-interactive modes; it returns an exit status.
+func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
+	infos, err := acl.LoadMany(paths)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "facl:", err)
+		return 1
+	}
+	targets := make([]*acl.FileInfo, len(infos))
+	for i := range infos {
+		targets[i] = &infos[i]
+	}
+	props := acl.DetectProps(paths[0])
+
+	switch {
+	case o.effective != "":
+		id, err := acl.IdentityFor(o.effective)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		for _, fi := range targets {
+			printEffective(out, fi, id, acl.OwnerImplied(fi.Path))
+		}
+		return 0
+	case o.chmod != "":
+		for _, fi := range targets {
+			mode, err := acl.ParseMode(o.chmod, fi.Mode, fi.IsDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			res, err := acl.Chmod(fi.ACL, mode, fi.IsDir, props)
+			fmt.Fprintf(out, "# %s: chmod %04o under %s\n# %s\n", fi.Path, mode, props, acl.ChmodDescribe(props))
+			if err != nil {
+				fmt.Fprintf(out, "# error: %v\n", err)
+				continue
+			}
+			fmt.Fprint(out, res.Lines())
+			if props.ZFS {
+				fmt.Fprintf(out, "# mode derived from that ACL: %04o\n", acl.ModeFromACL(res, fi.UID, fi.GID))
+			}
+		}
+		return 0
+	case o.set != "":
+		newACL, err := acl.ParseACL(o.set)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		for i := range newACL {
+			acl.Resolve(&newACL[i])
+		}
+		scope, err := parseScope(o.scope)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		plan, err := acl.BuildPlanMulti(targets, newACL, scope, props)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		printPlan(out, plan, scope, props, targets[0])
+		if len(plan.Changed()) == 0 {
+			return 0
+		}
+		if o.dryRun {
+			return 0
+		}
+		if !o.yes {
+			fmt.Fprintf(out, "Apply to %d file(s)? [y/N] ", len(plan.Changed()))
+			line, _ := bufio.NewReader(in).ReadString('\n')
+			if s := strings.ToLower(strings.TrimSpace(line)); s != "y" && s != "yes" {
+				fmt.Fprintln(out, "Not applied.")
+				return 2
+			}
+		}
+		if errs := plan.Execute(nil); len(errs) > 0 {
+			for _, e := range errs {
+				fmt.Fprintln(os.Stderr, "facl:", e)
+			}
+			return 1
+		}
+		fmt.Fprintf(out, "Applied to %d file(s).\n", len(plan.Changed()))
+		return 0
+	default:
+		// -n without -set: show what facl sees (ACLs and properties)
+		fmt.Fprintf(out, "# %s\n", props)
+		for _, fi := range targets {
+			fmt.Fprintf(out, "# file: %s (%s, %04o, owner %s, group %s)\n", fi.Path, kind(fi), fi.Mode.Perm(), fi.Owner, fi.Group)
+			fmt.Fprint(out, fi.ACL.Lines())
+		}
+		return 0
+	}
+}
+
+func kind(fi *acl.FileInfo) string {
+	if fi.IsDir {
+		return "directory"
+	}
+	return "file"
+}
+
+func parseScope(s string) (acl.Scope, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "this", "this-only", "thisonly":
+		return acl.ScopeThisOnly, nil
+	case "propagate":
+		return acl.ScopePropagate, nil
+	case "replace":
+		return acl.ScopeReplace, nil
+	}
+	return 0, fmt.Errorf("invalid -scope %q: use this, propagate or replace", s)
+}
+
+// printPlan writes the plan as a shell-pasteable script with comments.
+func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, root *acl.FileInfo) {
+	changed := p.Changed()
+	fmt.Fprintf(out, "# scope: %s\n", scope)
+	if scope != acl.ScopeThisOnly {
+		fmt.Fprintf(out, "# inheritance: %s (%s)\n", props, props.Describe())
+	}
+	fmt.Fprintf(out, "# %d path(s) examined, %d to change, %d unchanged", len(p.Steps), len(changed), len(p.Steps)-len(changed))
+	if len(p.Skipped) > 0 {
+		fmt.Fprintf(out, ", %d symlink(s) skipped", len(p.Skipped))
+	}
+	fmt.Fprintln(out)
+	for _, e := range p.Errors {
+		fmt.Fprintf(out, "# warning: %v\n", e)
+	}
+	for _, g := range p.Groups() {
+		fmt.Fprintf(out, "%s <<'EOF'\n", acl.CommandLine(g.Args, "-"))
+		for _, f := range g.Files {
+			fmt.Fprintln(out, f)
+		}
+		fmt.Fprintln(out, "EOF")
+	}
+	if len(changed) > 0 {
+		fmt.Fprintf(out, "# resulting ACL of %s:\n", changed[0].Path)
+		for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
+			fmt.Fprintf(out, "#   %s\n", strings.TrimSpace(line))
+		}
+		if props.ZFS && changed[0].Path == root.Path {
+			fmt.Fprintf(out, "# mode after apply (derived from the ACL by ZFS): %04o\n", acl.ModeFromACL(changed[0].New, root.UID, root.GID))
+		}
+	} else {
+		fmt.Fprintln(out, "# nothing to do")
+	}
+}
+
+func printEffective(out io.Writer, fi *acl.FileInfo, id acl.Identity, implied acl.Perm) {
+	res := acl.EffectiveAccess(fi.ACL, fi.UID, fi.GID, id, implied)
+	fmt.Fprintf(out, "# %s: effective access for %s (%s)\n", fi.Path, id.Label, id.Describe())
+	fmt.Fprintf(out, "# %s  %s\n", acl.Summary(res.Granted()), res.Granted().Short())
+	for i, r := range res {
+		pi := acl.PermTable[i]
+		mark := "-"
+		if r.Verdict.Granted() {
+			mark = "+"
+		}
+		by := ""
+		if r.Entry >= 0 && r.Entry < len(fi.ACL) {
+			by = fmt.Sprintf("  (#%d %s)", r.Entry, fi.ACL[r.Entry].String())
+		}
+		fmt.Fprintf(out, "%s %c %-16s %-16s%s\n", mark, pi.Short, pi.Long, r.Verdict, by)
+	}
+}

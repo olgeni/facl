@@ -16,10 +16,17 @@ const version = "0.1.0"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n")
+		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
+	var o cliOptions
+	flag.StringVar(&o.set, "set", "", "non-interactive: ACL to apply, in setfacl(1) syntax (e.g. 'user:bob:rwxp:fd:allow,owner@:full_set::allow,...')")
+	flag.StringVar(&o.scope, "scope", "this", "with -set, on directories: this | propagate | replace")
+	flag.BoolVar(&o.dryRun, "n", false, "dry run: print the setfacl commands (or, without -set, the current ACLs) and change nothing")
+	flag.BoolVar(&o.yes, "y", false, "with -set: apply without asking")
+	flag.StringVar(&o.effective, "effective", "", "non-interactive: print the effective access of user:NAME or group:NAME")
+	flag.StringVar(&o.chmod, "chmod", "", "non-interactive: print the ACL a chmod to MODE would leave behind")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("facl", version)
@@ -43,6 +50,9 @@ func main() {
 			fmt.Fprintf(os.Stderr, "facl: %s is not on a file system with NFSv4 ACLs (ZFS or UFS with nfsv4acls)\n", path)
 			os.Exit(1)
 		}
+	}
+	if o.nonInteractive() {
+		os.Exit(runCLI(o, paths, os.Stdout, os.Stdin))
 	}
 	if err := ui.Run(paths...); err != nil {
 		fmt.Fprintln(os.Stderr, "facl:", err)

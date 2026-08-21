@@ -5,6 +5,7 @@ package acl
 // system with NFSv4 ACLs (e.g. ZFS on FreeBSD).
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -537,5 +538,91 @@ func TestIntegrationPlanMulti(t *testing.T) {
 	}
 	if got := loadACL(t, root); !got.Equal(newACL) {
 		t.Errorf("root: %s", got)
+	}
+}
+
+// TestIntegrationModeFromACLMatchesStat checks ModeFromACL against the mode
+// the kernel derives (zfs_mode_compute) after setfacl.
+func TestIntegrationModeFromACLMatchesStat(t *testing.T) {
+	dir := nfs4TempDir(t)
+	if !DetectProps(dir).ZFS {
+		t.Skip("not ZFS")
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	f := filepath.Join(dir, "f")
+	if err := os.WriteFile(f, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := Load(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := "user:" + me.Username
+	g := fmt.Sprintf("group:%d", fi.GID)
+	shapes := []string{
+		TrivialFromMode(0640).String(),
+		"everyone@:w::deny,owner@:rwx::allow,group@:rx::allow,everyone@:r::allow",
+		"owner@:rwx::allow,everyone@:w::deny,group@:rx::allow,everyone@:r::allow",
+		u + ":r::allow," + g + ":x::allow,everyone@:w::allow",
+		"user:root:r::allow,group:daemon:x::allow,everyone@:w::allow",
+		u + ":w::deny,owner@:rwx::allow,everyone@:rw::allow",
+		"everyone@:rwx::allow",
+		"everyone@:rwx::deny,owner@:rwx::allow",
+	}
+	for _, s := range shapes {
+		setACL(t, f, s)
+		st, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur := loadACL(t, f)
+		if got, want := ModeFromACL(cur, fi.UID, fi.GID), st.Mode().Perm(); got != want {
+			t.Errorf("%s: ModeFromACL %04o, kernel %04o", s, got, want)
+		}
+	}
+}
+
+// TestIntegrationChmodMatchesKernel compares Chmod with a real chmod(2) on
+// the test dataset (only its aclmode can be exercised, usually discard).
+func TestIntegrationChmodMatchesKernel(t *testing.T) {
+	dir := nfs4TempDir(t)
+	props := DetectProps(dir)
+	t.Logf("%s", props)
+	for _, isDir := range []bool{false, true} {
+		p := filepath.Join(dir, "x")
+		os.RemoveAll(p)
+		if isDir {
+			if err := os.Mkdir(p, 0755); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		flags := ""
+		if isDir {
+			flags = "fd"
+		}
+		for _, mode := range []os.FileMode{0750, 0600, 0777, 0046} {
+			setACL(t, p, "user:root:rwxp:"+flags+":allow,group:wheel:rx::allow,everyone@:w:"+flags+":deny,"+TrivialFromMode(0755).String())
+			before := loadACL(t, p)
+			want, err := Chmod(before, mode, isDir, props)
+			cherr := os.Chmod(p, mode)
+			if err != nil {
+				if cherr == nil {
+					t.Errorf("dir=%v mode %04o: Chmod predicted an error (%v) but chmod succeeded", isDir, mode, err)
+				}
+				continue
+			}
+			if cherr != nil {
+				t.Fatalf("chmod: %v", cherr)
+			}
+			if got := loadACL(t, p); !got.Equal(want) {
+				t.Errorf("dir=%v mode %04o:\n kernel %s\n ours   %s", isDir, mode, got, want)
+			}
+		}
+		os.Chmod(p, 0755)
 	}
 }

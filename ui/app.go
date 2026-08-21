@@ -25,6 +25,7 @@ const (
 	scrHelp
 	scrEffective
 	scrFiles
+	scrChmod
 )
 
 type (
@@ -82,6 +83,9 @@ type Model struct {
 
 	effID  acl.Identity
 	effRes acl.Results
+
+	chmodACL  acl.ACL // result of the last chmod preview
+	chmodMode os.FileMode
 
 	plan     *acl.Plan
 	scope    acl.Scope
@@ -313,8 +317,108 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
+	case scrChmod:
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "esc", "q":
+				m.scr = scrMain
+				return m, nil
+			case "c":
+				return m, m.askChmod()
+			case "enter":
+				if m.chmodACL != nil {
+					m.push()
+					m.cur = m.chmodACL.Clone()
+					m.clampCursor()
+					m.setStatus(fmt.Sprintf("ACL replaced by the chmod %04o result — not applied yet (A to apply, u to undo)", m.chmodMode))
+				}
+				m.scr = scrMain
+				return m, nil
+			}
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
 	}
 	return m, nil
+}
+
+// askChmod opens the mode prompt for the chmod preview.
+func (m *Model) askChmod() tea.Cmd {
+	m.formVals.str = ""
+	cur := fmt.Sprintf("%04o (%s)", m.info.Mode.Perm(), m.info.Mode.Perm().String()[1:])
+	back := func(m *Model) {
+		if m.chmodACL == nil {
+			m.scr = scrMain
+		} else {
+			m.scr = scrChmod
+		}
+	}
+	return m.openForm(chmodForm(cur, m.anyDir(), &m.formVals.str), func(m *Model) tea.Cmd {
+		mode, err := acl.ParseMode(m.formVals.str, m.info.Mode, m.info.IsDir)
+		if err != nil {
+			m.scr = scrMain
+			m.setError(err.Error())
+			return nil
+		}
+		m.showChmod(mode)
+		return nil
+	}, back)
+}
+
+// showChmod renders what chmod(2) to mode would leave behind.
+func (m *Model) showChmod(mode os.FileMode) {
+	var b strings.Builder
+	res, err := acl.Chmod(m.cur, mode, m.info.IsDir, m.props)
+	m.chmodMode = mode
+	fmt.Fprintf(&b, "%s %s  %s\n", styleLabel.Render("chmod"), styleValue.Render(fmt.Sprintf("%04o (%s)", mode, mode.Perm().String()[1:])), styleMuted.Render(m.props.String()))
+	b.WriteString(styleMuted.Render(acl.ChmodDescribe(m.props)) + "\n")
+	if m.modified() {
+		b.WriteString(styleWarn.Render("Computed from the edited ACL (pending changes included).") + "\n")
+	}
+	b.WriteString("\n")
+	if err != nil {
+		m.chmodACL = nil
+		b.WriteString(styleErr.Render("✗ "+err.Error()) + "\n")
+		m.vp.SetContent(b.String())
+		m.vp.GotoTop()
+		m.scr = scrChmod
+		return
+	}
+	m.chmodACL = res
+	lost := 0
+	for _, e := range m.cur {
+		if e.Tag.HasQualifier() {
+			found := false
+			for _, r := range res {
+				if r.SamePrincipal(e) {
+					found = true
+				}
+			}
+			if !found {
+				lost++
+			}
+		}
+	}
+	fmt.Fprintf(&b, "%s\n", styleHeader.Render("ACL after chmod"))
+	for _, line := range strings.Split(strings.TrimRight(res.Lines(), "\n"), "\n") {
+		b.WriteString("  " + line + "\n")
+	}
+	b.WriteString("\n")
+	if lost > 0 {
+		b.WriteString(styleWarn.Render(fmt.Sprintf("⚠ %d user/group entries would be lost.", lost)) + "\n")
+	} else if res.Equal(m.cur) {
+		b.WriteString(styleOK.Render("✓ No change to the ACL.") + "\n")
+	} else {
+		b.WriteString(styleOK.Render("✓ User/group entries are kept.") + "\n")
+	}
+	if m.props.ZFS {
+		fmt.Fprintf(&b, "%s %04o\n", styleLabel.Render("Mode derived from that ACL:"), acl.ModeFromACL(res, m.info.UID, m.info.GID))
+	}
+	b.WriteString("\n" + styleMuted.Render("enter: take this ACL as the current edit (then A to apply, or u to undo) · c: another mode · esc: back") + "\n")
+	m.vp.SetContent(b.String())
+	m.vp.GotoTop()
+	m.scr = scrChmod
 }
 
 // filesText lists the selected targets and whether their current ACL is
@@ -481,6 +585,8 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.startApply()
 	case "E":
 		return m, m.pickIdentity()
+	case "c":
+		return m, m.askChmod()
 	case "f":
 		if len(m.targets) > 1 {
 			m.vp.SetContent(m.filesText())
@@ -763,6 +869,10 @@ func (m *Model) planText() string {
 			for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
 				b.WriteString("      " + styleMuted.Render(line) + "\n")
 			}
+			if p.Props.ZFS {
+				mode := acl.ModeFromACL(changed[0].New, m.info.UID, m.info.GID)
+				b.WriteString(styleMuted.Render(fmt.Sprintf("      mode after apply (derived from the ACL by ZFS): %04o %s", mode, mode.Perm().String()[1:])) + "\n")
+			}
 		}
 		b.WriteString("\n")
 	}
@@ -797,6 +907,8 @@ func (m *Model) View() string {
 		return m.frame("Effective access", m.vp.View(), helpLine("E/enter", "another user or group", "esc", "back", "↑↓", "scroll"))
 	case scrFiles:
 		return m.frame("Selected objects", m.vp.View(), helpLine("esc/f", "back", "↑↓", "scroll"))
+	case scrChmod:
+		return m.frame("chmod preview", m.vp.View(), helpLine("enter", "take as edit", "c", "another mode", "esc", "back"))
 	case scrBusy:
 		return m.frame("Working", "\n  "+m.busyMsg+"\n", "")
 	}
@@ -831,6 +943,7 @@ func (m *Model) mainView() string {
 	b.WriteString(styleLabel.Render(" Owner: ") + styleValue.Render(m.info.Owner) +
 		styleLabel.Render("   Group: ") + styleValue.Render(m.info.Group) +
 		styleMuted.Render("   "+m.props.String()) + "\n")
+	var extra []string
 	if len(m.targets) > 1 {
 		dirs := 0
 		for _, t := range m.targets {
@@ -838,14 +951,16 @@ func (m *Model) mainView() string {
 				dirs++
 			}
 		}
-		sel := fmt.Sprintf(" Selection: %d objects (%d directories, %d files) — ACL shown is the first one's", len(m.targets), dirs, len(m.targets)-dirs)
+		sel := fmt.Sprintf("Selection: %d objects (%d directories, %d files) — ACL shown is the first one's", len(m.targets), dirs, len(m.targets)-dirs)
 		if d := m.differing(); d > 0 {
 			sel += styleWarn.Render(fmt.Sprintf("; %d differ", d))
 		}
-		b.WriteString(styleMuted.Render(sel) + styleMuted.Render(" (f to list)") + "\n")
-	} else {
-		b.WriteString("\n")
+		extra = append(extra, styleMuted.Render(sel+" (f to list)"))
 	}
+	if w := chmodWarning(m.props, len(m.targets) > 1); w != "" {
+		extra = append(extra, w)
+	}
+	b.WriteString(" " + strings.Join(extra, "   ") + "\n")
 
 	hdr := " Permission entries"
 	if m.modified() {
@@ -944,7 +1059,7 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	second := []string{"A", "apply", "E", "effective access"}
+	second := []string{"A", "apply", "E", "effective access", "c", "chmod preview"}
 	if len(m.targets) > 1 {
 		second = append(second, "f", "selection")
 	}
@@ -1007,4 +1122,15 @@ func wrapCommand(args []string, width int, indent string) string {
 	}
 	b.WriteString(indent + "  -")
 	return b.String()
+}
+
+// chmodWarning flags file systems where a plain chmod throws the ACL away.
+func chmodWarning(p acl.FSProps, short bool) string {
+	if !p.ZFS || p.Mode == acl.ACLModeDiscard {
+		if short {
+			return styleWarn.Render("⚠ chmod discards ACLs (c)")
+		}
+		return styleWarn.Render("⚠ chmod discards non-trivial ACLs on this file system (c to preview)")
+	}
+	return ""
 }

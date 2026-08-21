@@ -31,6 +31,7 @@ go test ./...                     # unit tests + kernel-backed integration tests
 | `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
 | `E` | effective access: what a user or group can do here (see below) |
 | `f` | with several paths: list the selection and which ACLs differ |
+| `c` | chmod preview: what `chmod` to a mode would leave of the ACL (`enter` takes it as the edit) |
 | `r` | reload from disk |
 | `?` | help, `q` quit |
 
@@ -72,6 +73,35 @@ is `not granted` (NFSv4 implicit deny). The owner's kernel-implied bits
 superuser's privileges are shown as such. This mirrors `zfs_zaccess()` /
 `vaccess_acl_nfs4()`, and is checked against `access(2)` in the integration
 tests.
+
+## chmod and `aclmode`
+
+`chmod(2)` and the ACL are not independent on ZFS: what `chmod` does to a
+non-trivial ACL is governed by the dataset's `aclmode` property — `discard`
+(the default) **throws the ACL away** and leaves the trivial ACL for the new
+mode (every `user:`/`group:` entry is lost); `groupmask` keeps them but limits
+allow entries to the group bits of the new mode; `passthrough` keeps them and
+only regenerates `owner@`/`group@`/`everyone@`; `restricted` makes `chmod`
+fail with EPERM on non-trivial ACLs. UFS behaves like `discard`. facl warns in
+the header when that applies, `c` previews the result for a given mode (octal
+or symbolic) and can take it as the current edit, and the apply preview shows
+the mode ZFS will derive from the new ACL (`zfs_mode_compute`: ZFS recomputes
+the mode bits from the ACL on every `setfacl`). `Chmod`/`ModeFromACL` are
+checked against real `chmod(2)`/`stat(2)` in the integration tests.
+
+## Non-interactive use
+
+```
+facl -n path...                         # print ACLs and file-system properties
+facl -n -set ACL [-scope S] path...     # dry run: print the setfacl commands, change nothing
+facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless -y)
+facl -effective user:bob path...        # effective access table
+facl -chmod 750 path...                 # what chmod would leave behind
+```
+
+`ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
+`-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
+shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
 
 ## Several paths
 
@@ -122,7 +152,9 @@ replacement is atomic per file and the preview shows exactly what will run.
   `aclinherit=restricted` stripping), using the dataset's real properties; diff scripts apply exactly; propagate/replace plans are
   correct and idempotent; symlinks are skipped; effective access for the
   current user agrees with `access(2)` for a set of allow/deny shapes;
-  multi-target plans touch each path once with explicit targets winning.
+  multi-target plans touch each path once with explicit targets winning;
+  `ModeFromACL` matches `stat(2)` after `setfacl` and `Chmod` matches a real
+  `chmod(2)` under the dataset's `aclmode`.
 * `ui` package: drives the bubbletea model with synthetic key presses
   (navigation, reorder, undo, editor, picker, apply flow, rendering at
   60–140 columns).

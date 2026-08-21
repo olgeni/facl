@@ -150,3 +150,17 @@ func frontload(opts []huh.Option[string], cur string) []huh.Option[string] {
 	}
 	return opts
 }
+
+// chmodForm asks for a mode (octal or symbolic) to preview.
+func chmodForm(cur string, isDir bool, value *string) *huh.Form {
+	in := huh.NewInput().
+		Title("Preview chmod").
+		Description("Mode as for chmod(1): octal (750) or symbolic (u+w,go-rwx, a=rx). Current mode: " + cur).
+		Placeholder("750").
+		Value(value).
+		Validate(func(s string) error {
+			_, err := acl.ParseMode(s, 0, isDir)
+			return err
+		})
+	return newForm(in)
+}

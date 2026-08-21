@@ -16,6 +16,8 @@ Main screen
   A / ctrl+s     apply (choose scope, preview the setfacl commands, confirm)
   E              effective access: what a given user or group can do here
                  (evaluated against the ACL as currently edited)
+  c              chmod preview: what chmod(2) to a given mode would leave of
+                 the ACL on this file system (aclmode) — enter takes it as edit
   f              with several paths on the command line: list the selected
                  objects and whether their current ACL matches the edited one
   r              reload from disk (discards pending changes)
@@ -36,6 +38,17 @@ Permission Entry editor
   Basic permissions (Windows-style sets): Full control = full_set,
     Modify = modify_set, Read & execute = read_set+x+s, Read = read_set+s,
     Write = write_set. Advanced permissions are the 14 NFSv4 bits.
+
+chmod and aclmode (ZFS)
+  chmod(2) and the ACL are not independent: what chmod does to a non-trivial
+  ACL is governed by the dataset's aclmode property. discard (the default)
+  throws the ACL away and leaves the trivial ACL for the new mode — every
+  user:/group: entry is lost; groupmask keeps them but limits allow entries
+  to the group bits of the new mode; passthrough keeps them and only
+  regenerates owner@/group@/everyone@; restricted makes chmod fail (EPERM)
+  on non-trivial ACLs. UFS behaves like discard. facl warns in the header
+  when aclmode=discard, and the plan preview shows the mode ZFS will derive
+  from the new ACL (it recomputes the mode bits from the ACL on setfacl).
 
 Several paths (facl a b c…)
   The ACL of the first path is loaded and edited; applying sets it on every
