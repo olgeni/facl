@@ -54,8 +54,16 @@ type Step struct {
 // Args returns the setfacl arguments for the step (empty if no change).
 func (s Step) Args() []string { return s.Edit.Args() }
 
+// Progress is called while a plan is being built, after each path has been
+// examined, with the running count and the path. It runs on the building
+// goroutine and must be cheap and safe to call concurrently with the UI.
+type Progress func(examined int, path string)
+
 // Plan is the full set of per-path changes for an apply operation.
 type Plan struct {
+	progress Progress
+	examined int
+
 	Props   FSProps     // inheritance semantics used for descendants
 	Steps   []Step      // ACL changes
 	Chowns  []ChownStep // ownership changes, applied after the ACL changes
@@ -123,10 +131,16 @@ func (p *Plan) Groups() []Group {
 // The walk does not follow symbolic links; symlinks found inside the tree
 // are listed in Plan.Skipped.
 func BuildPlan(root *FileInfo, newACL ACL, scope Scope, props FSProps) (*Plan, error) {
+	return BuildPlanProgress(root, newACL, scope, props, nil)
+}
+
+// BuildPlanProgress is BuildPlan with a progress callback (may be nil).
+func BuildPlanProgress(root *FileInfo, newACL ACL, scope Scope, props FSProps, progress Progress) (*Plan, error) {
 	if err := newACL.Validate(root.IsDir); err != nil {
 		return nil, err
 	}
-	p := &Plan{Props: props}
+	p := &Plan{Props: props, progress: progress}
+	p.tick(root.Path)
 	p.Steps = append(p.Steps, Step{Path: root.Path, IsDir: root.IsDir, UID: root.UID, GID: root.GID, Old: root.ACL, New: newACL, Edit: Diff(root.ACL, newACL)})
 	if scope == ScopeThisOnly || !root.IsDir {
 		return p, nil
@@ -157,6 +171,7 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 		return
 	}
 	for _, fi := range infos {
+		p.tick(fi.Path)
 		var final ACL
 		switch scope {
 		case ScopePropagate:
@@ -174,6 +189,13 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 		if fi.IsDir {
 			p.walk(fi.Path, final, scope)
 		}
+	}
+}
+
+func (p *Plan) tick(path string) {
+	p.examined++
+	if p.progress != nil {
+		p.progress(p.examined, path)
 	}
 }
 
@@ -233,6 +255,12 @@ func ForFile(a ACL, mode fs.FileMode) ACL {
 // what the outer walk would have done, so every path is changed exactly
 // once.
 func BuildPlanMulti(targets []*FileInfo, newACL ACL, scope Scope, props FSProps) (*Plan, error) {
+	return BuildPlanMultiProgress(targets, newACL, scope, props, nil)
+}
+
+// BuildPlanMultiProgress is BuildPlanMulti with a progress callback (may be
+// nil); the count runs across all targets.
+func BuildPlanMultiProgress(targets []*FileInfo, newACL ACL, scope Scope, props FSProps, progress Progress) (*Plan, error) {
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("no targets")
 	}
@@ -248,12 +276,20 @@ func BuildPlanMulti(targets []*FileInfo, newACL ACL, scope Scope, props FSProps)
 		plan *Plan
 	}
 	plans := make([]tp, 0, len(targets))
+	total := 0
+	var cb Progress
+	if progress != nil {
+		cb = func(n int, path string) { progress(total+n, path) }
+	}
 	for _, t := range targets {
 		a := newACL
 		if !t.IsDir {
 			a = ForFile(newACL, t.Mode)
 		}
-		p, err := BuildPlan(t, a, scope, props)
+		p, err := BuildPlanProgress(t, a, scope, props, cb)
+		if p != nil {
+			total += p.examined
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", t.Path, err)
 		}

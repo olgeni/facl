@@ -51,10 +51,15 @@ func (r *AuditReport) Summary() string {
 // restricted to the descendants: every step that would change something is
 // a drift. Explicit (non-I) entries are never considered drift.
 func Audit(root *FileInfo, props FSProps) (*AuditReport, error) {
+	return AuditProgress(root, props, nil)
+}
+
+// AuditProgress is Audit with a progress callback (may be nil).
+func AuditProgress(root *FileInfo, props FSProps, progress Progress) (*AuditReport, error) {
 	if !root.IsDir {
 		return nil, fmt.Errorf("%s is not a directory", root.Path)
 	}
-	p, err := BuildPlan(root, root.ACL, ScopePropagate, props)
+	p, err := BuildPlanProgress(root, root.ACL, ScopePropagate, props, progress)
 	if err != nil {
 		return nil, err
 	}

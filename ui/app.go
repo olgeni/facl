@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/user"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -50,7 +52,38 @@ type (
 		rep *acl.AuditReport
 		err error
 	}
+	progressTickMsg struct{}
 )
+
+// progress is shared between the busy screen and the worker goroutine.
+type progress struct {
+	n, total atomic.Int64
+	path     atomic.Value // string
+}
+
+func (p *progress) set(n int, path string) {
+	p.n.Store(int64(n))
+	p.path.Store(path)
+}
+
+func (p *progress) String() string {
+	n, total := p.n.Load(), p.total.Load()
+	if n == 0 && total == 0 {
+		return ""
+	}
+	path, _ := p.path.Load().(string)
+	switch {
+	case total > 0:
+		return fmt.Sprintf("%d/%d", n, total)
+	case path != "":
+		return fmt.Sprintf("%d paths examined — %s", n, path)
+	}
+	return fmt.Sprintf("%d paths examined", n)
+}
+
+func progressTick() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return progressTickMsg{} })
+}
 
 // Model is the root bubbletea model.
 type Model struct {
@@ -95,6 +128,8 @@ type Model struct {
 	chmodMode os.FileMode
 
 	audit *acl.AuditReport
+
+	prog *progress // live progress for the busy screen
 
 	mouse    bool // mouse reporting enabled
 	tableTop int  // screen line of the first ACL row (recorded by mainView)
@@ -250,6 +285,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case principalsMsg:
 		m.users, m.groups, m.principalsDone = msg.users, msg.groups, true
+		return m, nil
+	case progressTickMsg:
+		if m.scr == scrBusy {
+			return m, progressTick()
+		}
 		return m, nil
 	case auditMsg:
 		if msg.err != nil {
@@ -519,6 +559,16 @@ func (m *Model) pasteTemplate(name string) {
 		what = "template " + name
 	}
 	m.setStatus(fmt.Sprintf("Pasted %d entries from the %s%s — not applied yet (A to apply, u to undo)", len(a), what, note))
+}
+
+// busy switches to the busy screen with a live progress display and runs
+// work; the returned progress state is what work should update.
+func (m *Model) busy(msg string, work func(p *progress) tea.Msg) tea.Cmd {
+	m.scr = scrBusy
+	m.busyMsg = msg
+	m.prog = &progress{}
+	p := m.prog
+	return tea.Batch(func() tea.Msg { return work(p) }, progressTick())
 }
 
 // pickOwner runs the owner → group → (recursive?) questions.
@@ -899,13 +949,11 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus("Apply or undo the pending ACL changes first: the audit checks the tree against the ACL on disk")
 			return m, nil
 		}
-		m.scr = scrBusy
-		m.busyMsg = "Auditing inheritance under " + m.path + "…"
 		info, props := m.info, m.props
-		return m, func() tea.Msg {
-			rep, err := acl.Audit(info, props)
+		return m, m.busy("Auditing inheritance under "+m.path+"…", func(p *progress) tea.Msg {
+			rep, err := acl.AuditProgress(info, props, p.set)
 			return auditMsg{rep, err}
-		}
+		})
 	case "y":
 		m.saveTemplate(acl.YankName)
 	case "Y":
@@ -1148,15 +1196,13 @@ func (m *Model) startApply() tea.Cmd {
 }
 
 func (m *Model) buildPlan() tea.Cmd {
-	m.scr = scrBusy
-	m.busyMsg = "Computing changes…"
 	targets, cur, scope, props := append([]*acl.FileInfo{}, m.targets...), m.cur.Clone(), m.scope, m.props
 	uid, gid, rec, aclChanged := m.newUID, m.newGID, m.chownRecursive, m.aclModified()
-	return func() tea.Msg {
+	return m.busy("Computing changes…", func(pr *progress) tea.Msg {
 		var p *acl.Plan
 		if aclChanged {
 			var err error
-			if p, err = acl.BuildPlanMulti(targets, cur, scope, props); err != nil {
+			if p, err = acl.BuildPlanMultiProgress(targets, cur, scope, props, pr.set); err != nil {
 				return planBuiltMsg{nil, err}
 			}
 		} else {
@@ -1166,7 +1212,7 @@ func (m *Model) buildPlan() tea.Cmd {
 			p.AddChown(t, uid, gid, rec)
 		}
 		return planBuiltMsg{p, nil}
-	}
+	})
 }
 
 func (m *Model) updatePlan(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1183,12 +1229,13 @@ func (m *Model) updatePlan(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			n := len(plan.Changed()) + len(plan.Chowns)
-			m.scr = scrBusy
-			m.busyMsg = fmt.Sprintf("Applying %d change(s)…", n)
-			return m, func() tea.Msg {
-				errs := plan.Execute(nil)
+			return m, m.busy(fmt.Sprintf("Applying %d change(s)…", n), func(pr *progress) tea.Msg {
+				errs := plan.Execute(func(done, total int) {
+					pr.total.Store(int64(total))
+					pr.n.Store(int64(done))
+				})
 				return appliedMsg{errs, n}
-			}
+			})
 		}
 	}
 	var cmd tea.Cmd
@@ -1301,7 +1348,13 @@ func (m *Model) View() string {
 	case scrAudit:
 		return m.frame("Inheritance drift audit", m.vp.View(), helpLine("enter", "fix (propagate)", "esc", "back", "↑↓", "scroll"))
 	case scrBusy:
-		return m.frame("Working", "\n  "+m.busyMsg+"\n", "")
+		body := "\n  " + m.busyMsg + "\n"
+		if m.prog != nil {
+			if ps := m.prog.String(); ps != "" {
+				body += "  " + styleMuted.Render(fit(ps, m.width-4)) + "\n"
+			}
+		}
+		return m.frame("Working", body, "")
 	}
 	return m.mainView()
 }

@@ -504,9 +504,19 @@ func TestIntegrationPlanMulti(t *testing.T) {
 		}
 		targets = append(targets, fi)
 	}
-	plan, err := BuildPlanMulti(targets, newACL, ScopePropagate, props)
+	calls, last := 0, 0
+	plan, err := BuildPlanMultiProgress(targets, newACL, ScopePropagate, props, func(n int, path string) {
+		calls++
+		if n <= last || path == "" {
+			t.Errorf("progress not monotonic: %d after %d (%s)", n, last, path)
+		}
+		last = n
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if calls == 0 || last != calls {
+		t.Fatalf("progress calls=%d last=%d", calls, last)
 	}
 	paths := map[string]Step{}
 	for _, s := range plan.Steps {

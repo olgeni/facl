@@ -330,7 +330,7 @@ func TestApplyFlowFileGoesToPlan(t *testing.T) {
 		t.Fatalf("expected busy + plan cmd, scr=%v", m.scr)
 	}
 	// For a file BuildPlan is pure (no tree walk), so we can run the command.
-	msg := cmd()
+	msg := runWork(cmd)
 	pb, ok := msg.(planBuiltMsg)
 	if !ok || pb.err != nil {
 		t.Fatalf("plan msg: %#v", msg)
@@ -524,7 +524,7 @@ func TestMultipleTargets(t *testing.T) {
 	if m.scr != scrBusy || cmd == nil {
 		t.Fatalf("scr = %v, cmd nil=%v", m.scr, cmd == nil)
 	}
-	m.Update(cmd())
+	m.Update(runWork(cmd))
 	if m.scr != scrPlan {
 		t.Fatalf("scr = %v, want plan", m.scr)
 	}
@@ -687,7 +687,7 @@ func TestChangeOwner(t *testing.T) {
 	if m.scr != scrBusy || cmd == nil {
 		t.Fatalf("scr = %v", m.scr)
 	}
-	m.Update(cmd())
+	m.Update(runWork(cmd))
 	if m.scr != scrPlan {
 		t.Fatalf("scr = %v, want plan", m.scr)
 	}
@@ -969,3 +969,52 @@ func TestKeymapPopupAndNarrowFooter(t *testing.T) {
 }
 
 func lipglossWidth(s string) int { return lipgloss.Width(s) }
+
+func TestBusyProgress(t *testing.T) {
+	m := testModel(t, true, "everyone@:r::allow,"+trivialDir)
+	m.prog = &progress{}
+	m.scr = scrBusy
+	m.busyMsg = "Computing changes…"
+	if v := m.View(); !strings.Contains(v, "Computing changes") || strings.Contains(v, "examined") {
+		t.Fatalf("busy view before progress:\n%s", v)
+	}
+	m.prog.set(42, "/srv/x/y")
+	if v := m.View(); !strings.Contains(v, "42 paths examined — /srv/x/y") {
+		t.Fatalf("busy view with progress:\n%s", v)
+	}
+	m.prog.total.Store(10)
+	m.prog.n.Store(3)
+	if v := m.View(); !strings.Contains(v, "3/10") {
+		t.Fatalf("busy view applying:\n%s", v)
+	}
+	// the tick keeps ticking while busy and stops afterwards
+	_, cmd := m.Update(progressTickMsg{})
+	if cmd == nil {
+		t.Fatal("tick not rescheduled while busy")
+	}
+	m.scr = scrMain
+	if _, cmd := m.Update(progressTickMsg{}); cmd != nil {
+		t.Fatal("tick rescheduled while not busy")
+	}
+}
+
+// runWork executes a busy-screen command (work batched with the progress
+// tick) and returns the work's message.
+func runWork(cmd tea.Cmd) tea.Msg {
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		return msg
+	}
+	for _, c := range batch {
+		if c == nil {
+			continue
+		}
+		if sub := c(); sub != nil {
+			if _, tick := sub.(progressTickMsg); !tick {
+				return sub
+			}
+		}
+	}
+	return nil
+}

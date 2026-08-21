@@ -8,6 +8,8 @@ import (
 	"os/user"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/olgeni/facl/acl"
 )
 
@@ -71,6 +73,27 @@ func parseChown(spec string) (uid, gid int, err error) {
 	return
 }
 
+// ttyProgress returns a Progress that writes a one-line counter to stderr
+// when stderr is a terminal, and nil otherwise (scripts stay quiet). Call the
+// returned done() to clear the line.
+func ttyProgress() (acl.Progress, func()) {
+	if _, err := unix.IoctlGetWinsize(int(os.Stderr.Fd()), unix.TIOCGWINSZ); err != nil {
+		return nil, func() {}
+	}
+	last := 0
+	return func(n int, path string) {
+			if n-last < 50 && n > 1 {
+				return
+			}
+			last = n
+			fmt.Fprintf(os.Stderr, "\r\033[K# examined %d: %s", n, path)
+		}, func() {
+			if last > 0 {
+				fmt.Fprint(os.Stderr, "\r\033[K")
+			}
+		}
+}
+
 // runCLI executes the non-interactive modes; it returns an exit status.
 func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 	infos, err := acl.LoadMany(paths)
@@ -88,7 +111,9 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 	case o.audit:
 		status := 0
 		for _, fi := range targets {
-			rep, err := acl.Audit(fi, props)
+			prog, done := ttyProgress()
+			rep, err := acl.AuditProgress(fi, props, prog)
+			done()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)
 				return 1
@@ -185,7 +210,10 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 				fmt.Fprintln(os.Stderr, "facl:", err)
 				return 1
 			}
-			if plan, err = acl.BuildPlanMulti(targets, newACL, scope, props); err != nil {
+			prog, done := ttyProgress()
+			plan, err = acl.BuildPlanMultiProgress(targets, newACL, scope, props, prog)
+			done()
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)
 				return 1
 			}
