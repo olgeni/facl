@@ -181,7 +181,7 @@ func (m *Model) push() {
 func (m *Model) setStatus(s string) { m.status, m.errMsg = s, "" }
 func (m *Model) setError(s string)  { m.errMsg, m.status = s, "" }
 
-func (m *Model) listHeight() int { return max(3, m.height-12) }
+func (m *Model) listHeight() int { return max(3, m.height-13) }
 
 func (m *Model) clampCursor() {
 	if m.cursor >= len(m.cur) {
@@ -1434,12 +1434,13 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	second := []string{"A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview", "D", "drift audit", "m", "mouse"}
+	b.WriteString(" " + helpLine("A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview") + "\n")
+	third := []string{"D", "drift audit", "m", "mouse"}
 	if len(m.targets) > 1 {
-		second = append(second, "f", "selection")
+		third = append(third, "f", "selection")
 	}
-	second = append(second, "r", "reload", "?", "help", "q", "quit")
-	b.WriteString(" " + helpLine(second...))
+	third = append(third, "r", "reload", "?", "help", "q", "quit")
+	b.WriteString(" " + helpLine(third...))
 	return lipgloss.NewStyle().MaxWidth(m.width).Render(b.String())
 }
 
