@@ -944,7 +944,12 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	b.WriteString(" " + helpLine("A", "apply", "r", "reload", "?", "help", "q", "quit"))
+	second := []string{"A", "apply", "E", "effective access"}
+	if len(m.targets) > 1 {
+		second = append(second, "f", "selection")
+	}
+	second = append(second, "r", "reload", "?", "help", "q", "quit")
+	b.WriteString(" " + helpLine(second...))
 	return lipgloss.NewStyle().MaxWidth(m.width).Render(b.String())
 }
 
