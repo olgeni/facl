@@ -24,7 +24,7 @@ func principalForm(users, groups []acl.Principal, value *string) *huh.Form {
 		huh.NewOption("owner@      — the file's owner", "owner@"),
 		huh.NewOption("group@      — the file's owning group", "group@"),
 		huh.NewOption("everyone@   — everyone (including owner and group)", "everyone@"),
-		huh.NewOption("✎ Type a principal manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
+		huh.NewOption("» Type a principal manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
 	}
 	for _, u := range users {
 		opts = append(opts, huh.NewOption(fmt.Sprintf("user:%-20s (uid %d)", u.Name, u.ID), "user:"+u.Name))
@@ -101,7 +101,7 @@ func principalFromChoice(s string) (acl.Entry, error) {
 // identityForm picks the user or group whose effective access to show.
 func identityForm(users, groups []acl.Principal, value *string) *huh.Form {
 	opts := []huh.Option[string]{
-		huh.NewOption("✎ Type a user or group manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
+		huh.NewOption("» Type a user or group manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
 	}
 	for _, u := range users {
 		opts = append(opts, huh.NewOption(fmt.Sprintf("user:%-20s (uid %d)", u.Name, u.ID), "user:"+u.Name))

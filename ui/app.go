@@ -242,7 +242,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case appliedMsg:
 		m.result = nil
 		if len(msg.errs) == 0 {
-			m.result = append(m.result, styleOK.Render(fmt.Sprintf("✔ ACL applied to %d file(s).", msg.files)))
+			m.result = append(m.result, styleOK.Render(fmt.Sprintf("✓ ACL applied to %d file(s).", msg.files)))
 		} else {
 			m.result = append(m.result, styleErr.Render(fmt.Sprintf("%d error(s) while applying (%d file(s) attempted):", len(msg.errs), msg.files)))
 			for _, e := range msg.errs {
@@ -546,9 +546,9 @@ func (m *Model) effectiveText() string {
 	fmt.Fprintf(&b, "%s %s  %s\n", styleLabel.Render("Effective access:"), styleValue.Render(acl.Summary(granted)), styleMuted.Render(granted.Short()))
 	var sets []string
 	for _, p := range acl.Presets {
-		mark := "✘"
+		mark := "✗"
 		if granted&p.Perms == p.Perms {
-			mark = "✔"
+			mark = "✓"
 		}
 		sets = append(sets, mark+" "+p.Name)
 	}
@@ -564,9 +564,9 @@ func (m *Model) effectiveText() string {
 		mark, st := "–", styleMuted
 		switch r.Verdict {
 		case acl.Allowed, acl.Implied, acl.Privileged:
-			mark, st = "✔", styleAllow
+			mark, st = "✓", styleAllow
 		case acl.Denied:
-			mark, st = "✘", styleDeny
+			mark, st = "✗", styleDeny
 		}
 		by := ""
 		if r.Entry >= 0 && r.Entry < len(m.cur) {

@@ -8,6 +8,8 @@ Settings* dialog: one row per ACL entry, an entry editor with *Applies to*
 checkboxes, and an apply step that previews the exact `setfacl` commands
 before running them.
 
+![main screen](doc/main.png)
+
 ```
 go build -o facl . && ./facl /some/zfs/path
 ./facl /srv/a /srv/b /srv/c.txt   # edit one ACL and apply it to all of them
@@ -34,6 +36,8 @@ go test ./...                     # unit tests + kernel-backed integration tests
 
 ## Entry editor
 
+![entry editor](doc/editor.png)
+
 * **Principal**: `owner@`, `group@`, `everyone@`, `user:NAME`, `group:NAME`
   (picker with filtering, or typed manually; numeric ids accepted).
 * **Type**: Allow / Deny.
@@ -56,6 +60,8 @@ go test ./...                     # unit tests + kernel-backed integration tests
   **Advanced** toggles the 14 individual bits (`rwxpDdaARWcCos`).
 
 ## Effective access (`E`)
+
+![effective access](doc/effective.png)
 
 Pick a user (evaluated with all of its groups) or a group, and see, bit by
 bit, what the ACL *as currently edited* grants: entries are scanned top to
