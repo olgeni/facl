@@ -37,6 +37,7 @@ go test ./...                     # unit tests + kernel-backed integration tests
 | `E` | effective access: what a user or group can do here (see below) |
 | `f` | with several paths: list the selection and which ACLs differ |
 | `c` | chmod preview: what `chmod` to a mode would leave of the ACL (`enter` takes it as the edit) |
+| `m` | toggle mouse support (or start with `facl -mouse`): click selects, click again edits, wheel scrolls, editor checkboxes/buttons clickable; hold shift to select text |
 | `r` | reload from disk |
 | `?` | help, `q` quit |
 

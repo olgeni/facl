@@ -39,16 +39,24 @@ type editorRow struct {
 
 // editor is the Windows-style "Permission Entry" dialog.
 type editor struct {
-	props  acl.FSProps
-	path   string
-	isDir  bool
-	entry  acl.Entry
-	rows   []editorRow
-	cursor int
-	col    int // 0 = basic/OK, 1 = advanced/Cancel
-	width  int
-	height int
-	errMsg string
+	props acl.FSProps
+
+	// screen geometry recorded by View for mouse support
+	rowLine            []int // screen line of each row (-1 if not shown)
+	basicX0, basicX1   int   // x range of the basic-permissions column
+	advX0, advX1       int   // x range of the advanced-permissions column
+	okX0, okX1         int   // x range of the OK button
+	cancelX0, cancelX1 int   // x range of the Cancel button
+	allowX1            int   // x where the "Deny" radio starts (type row)
+	path               string
+	isDir              bool
+	entry              acl.Entry
+	rows               []editorRow
+	cursor             int
+	col                int // 0 = basic/OK, 1 = advanced/Cancel
+	width              int
+	height             int
+	errMsg             string
 }
 
 func newEditor(path string, isDir bool, e acl.Entry, width, height int) *editor {
@@ -279,8 +287,21 @@ func (ed *editor) View() string {
 		return "  "
 	}
 	label := func(s string) string { return styleLabel.Render(fmt.Sprintf("%-12s", s)) }
+	lineOf := func() int { return strings.Count(b.String(), "\n") }
+	ed.rowLine = make([]int, len(ed.rows))
+	for i := range ed.rowLine {
+		ed.rowLine[i] = -1
+	}
+	record := func(kind rowKind, idx int) {
+		for i, r := range ed.rows {
+			if r.kind == kind && (kind != rowPerm || r.idx == idx) {
+				ed.rowLine[i] = lineOf()
+			}
+		}
+	}
 
 	// Principal
+	record(rowPrincipal, 0)
 	b.WriteString(mark(focus(rowPrincipal)) + label("Principal:") + styleValue.Render(ed.principalLabel()))
 	if focus(rowPrincipal) {
 		b.WriteString(styleMuted.Render("   (enter to select)"))
@@ -293,16 +314,21 @@ func (ed *editor) View() string {
 	} else {
 		allow = styleAllow.Render(allow)
 	}
+	record(rowType, 0)
+	ed.allowX1 = 2 + 12 + lipgloss.Width(allow) + 1
 	b.WriteString(mark(focus(rowType)) + label("Type:") + allow + "   " + deny + "\n")
 	if ed.isDir {
+		record(rowApplies, 0)
 		b.WriteString(mark(focus(rowApplies)) + label("Applies to:") + "◂ " + styleValue.Render(ed.entry.AppliesTo().String()) + " ▸" +
 			styleMuted.Render("  flags: "+ed.entry.Flags.Short()) + "\n")
 		if note := ed.inheritNote(); note != "" {
 			b.WriteString("              " + styleWarn.Render(fit(note, ed.width-15)) + "\n")
 		}
+		record(rowNoPropagate, 0)
 		b.WriteString(mark(focus(rowNoPropagate)) + label("") + checkbox(ed.entry.Flags&acl.NoPropagate != 0) +
 			" " + noPropagateLabel(ed.width) + styleMuted.Render(" (no_propagate)") + "\n")
 	}
+	record(rowInherited, 0)
 	b.WriteString(mark(focus(rowInherited)) + label("") + checkbox(ed.entry.Flags&acl.Inherited != 0) +
 		" Inherited from parent" + styleMuted.Render(" (I flag, informational)") + "\n\n")
 
@@ -314,7 +340,10 @@ func (ed *editor) View() string {
 	}
 	b.WriteString("  " + fit("", 12) + styleHeader.Render("Basic permissions") + strings.Repeat(" ", leftW-len("Basic permissions")) +
 		styleHeader.Render("Advanced permissions") + "\n")
+	ed.basicX0, ed.basicX1 = 2+12, 2+12+leftW-2
+	ed.advX0, ed.advX1 = 2+12+leftW, 2+12+leftW+rightW
 	for i, pi := range acl.PermTable {
+		record(rowPerm, i)
 		onRow := ed.row().kind == rowPerm && ed.row().idx == i
 		left := strings.Repeat(" ", leftW)
 		if i < len(acl.Presets) {
@@ -355,6 +384,9 @@ func (ed *editor) View() string {
 			cancelB = styleButtonOn.Render("Cancel")
 		}
 	}
+	record(rowButtons, 0)
+	ed.okX0, ed.okX1 = 2+12, 2+12+lipgloss.Width(okB)
+	ed.cancelX0, ed.cancelX1 = ed.okX1+2, ed.okX1+2+lipgloss.Width(cancelB)
 	b.WriteString(mark(focus(rowButtons)) + fit("", 12) + okB + "  " + cancelB + "\n")
 	if ed.errMsg != "" {
 		b.WriteString("\n  " + styleErr.Render(ed.errMsg) + "\n")
@@ -393,4 +425,61 @@ func (ed *editor) inheritNote() string {
 		return "⚠ aclinherit=discard: nothing is inherited on this file system"
 	}
 	return ""
+}
+
+// Mouse maps a mouse event onto the same actions the keys trigger. View must
+// have run at least once (it records the row geometry).
+func (ed *editor) Mouse(msg tea.MouseMsg) editorAction {
+	switch {
+	case msg.Button == tea.MouseButtonWheelUp:
+		ed.move(-1)
+		return actNone
+	case msg.Button == tea.MouseButtonWheelDown:
+		ed.move(1)
+		return actNone
+	case msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress:
+		return actNone
+	}
+	row := -1
+	for i, ln := range ed.rowLine {
+		if ln == msg.Y {
+			row = i
+		}
+	}
+	if row < 0 {
+		return actNone
+	}
+	ed.errMsg = ""
+	ed.cursor = row
+	r := ed.row()
+	switch r.kind {
+	case rowPerm:
+		if msg.X < ed.advX0 && r.idx < len(acl.Presets) {
+			ed.col = 0
+		} else {
+			ed.col = 1
+		}
+		return ed.activate()
+	case rowButtons:
+		switch {
+		case msg.X >= ed.okX0 && msg.X < ed.okX1:
+			ed.col = 0
+			return ed.confirm()
+		case msg.X >= ed.cancelX0 && msg.X < ed.cancelX1:
+			ed.col = 1
+			return actCancel
+		}
+		return actNone
+	case rowType:
+		ed.entry.Deny = msg.X >= ed.allowX1
+		return actNone
+	case rowApplies:
+		if msg.X <= 2+12+1 { // the ◂
+			ed.horizontal(-1)
+		} else {
+			ed.horizontal(1)
+		}
+		return actNone
+	}
+	return ed.activate()
 }

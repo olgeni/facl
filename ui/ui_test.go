@@ -817,3 +817,102 @@ func TestDriftAuditScreen(t *testing.T) {
 		t.Fatalf("file D: scr=%v status=%q", mf.scr, mf.status)
 	}
 }
+
+func click(x, y int) tea.MouseMsg {
+	return tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+}
+
+func wheel(up bool) tea.MouseMsg {
+	b := tea.MouseButtonWheelDown
+	if up {
+		b = tea.MouseButtonWheelUp
+	}
+	return tea.MouseMsg{Button: b, Action: tea.MouseActionPress}
+}
+
+func TestMouse(t *testing.T) {
+	m := testModel(t, true, "user:root:rwx:fd:allow,group:wheel:r:d:allow,everyone@:w:f:deny,"+trivialDir)
+	m.View() // records the table geometry
+	if m.tableTop <= 0 {
+		t.Fatalf("tableTop = %d", m.tableTop)
+	}
+	// click row 2 selects it; clicking it again opens the editor
+	m.Update(click(10, m.tableTop+2))
+	if m.cursor != 2 || m.scr != scrMain {
+		t.Fatalf("after click: cursor=%d scr=%v", m.cursor, m.scr)
+	}
+	m.Update(click(10, m.tableTop+2))
+	if m.scr != scrEditor || m.editIndex != 2 {
+		t.Fatalf("second click: scr=%v editIndex=%d", m.scr, m.editIndex)
+	}
+	// editor: click the advanced checkbox of row 'p' (index 3) toggles append_data
+	ed := m.editor
+	m.View()
+	permRow := -1
+	for i, r := range ed.rows {
+		if r.kind == rowPerm && r.idx == 3 {
+			permRow = i
+		}
+	}
+	before := ed.entry.Perms
+	m.Update(click(ed.advX0+1, ed.rowLine[permRow]))
+	if ed.entry.Perms&acl.AppendData == before&acl.AppendData {
+		t.Fatalf("append_data not toggled: %s -> %s", before.Short(), ed.entry.Perms.Short())
+	}
+	// click the "Read" basic checkbox (row index 3 in the basic column)
+	m.Update(click(ed.basicX0+1, ed.rowLine[permRow]))
+	if ed.entry.Perms&(acl.ReadSet|acl.Synchronize) != acl.ReadSet|acl.Synchronize {
+		t.Fatalf("basic Read not applied: %s", ed.entry.Perms.Short())
+	}
+	// click "Deny" on the type row
+	typeRow := -1
+	for i, r := range ed.rows {
+		if r.kind == rowType {
+			typeRow = i
+		}
+	}
+	m.View()
+	m.Update(click(ed.allowX1+2, ed.rowLine[typeRow]))
+	if !ed.entry.Deny {
+		t.Fatal("click on Deny did not select deny")
+	}
+	// wheel moves the editor cursor
+	cur := ed.cursor
+	m.Update(wheel(true))
+	if ed.cursor != cur-1 {
+		t.Fatalf("wheel up: %d -> %d", cur, ed.cursor)
+	}
+	// click OK saves
+	m.View()
+	btn := len(ed.rows) - 1
+	m.Update(click(ed.okX0+1, ed.rowLine[btn]))
+	if m.scr != scrMain || !m.cur[2].Deny || m.cur[2].Perms&acl.ReadData == 0 {
+		t.Fatalf("OK click: scr=%v entry=%s", m.scr, m.cur[2])
+	}
+	// wheel on the main screen moves the selection, clamped
+	m.Update(wheel(false))
+	if m.cursor != len(m.cur)-1 {
+		t.Fatalf("wheel down: cursor=%d", m.cursor)
+	}
+	m.Update(wheel(true))
+	m.Update(wheel(true))
+	m.Update(wheel(true))
+	if m.cursor != 0 {
+		t.Fatalf("wheel up: cursor=%d", m.cursor)
+	}
+	// clicks outside the table are ignored
+	m.Update(click(0, 0))
+	m.Update(click(0, m.tableTop+len(m.cur)+5))
+	if m.cursor != 0 || m.scr != scrMain {
+		t.Fatal("click outside the table changed state")
+	}
+	// m toggles mouse mode (emits the enable/disable command)
+	_, cmd := m.Update(k("m"))
+	if !m.mouse || cmd == nil {
+		t.Fatal("m did not enable the mouse")
+	}
+	_, cmd = m.Update(k("m"))
+	if m.mouse || cmd == nil {
+		t.Fatal("m did not disable the mouse")
+	}
+}

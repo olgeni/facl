@@ -31,6 +31,10 @@ Main screen
   f              with several paths on the command line: list the selected
                  objects and whether their current ACL matches the edited one
   r              reload from disk (discards pending changes)
+  m              toggle mouse support (also: facl -mouse): click a row to
+                 select it, click it again to edit, wheel scrolls; in the
+                 editor click checkboxes/radios/OK/Cancel; hold shift to
+                 select text while the mouse is on
   ?              this help            q / ctrl+c   quit
 
 Permission Entry editor

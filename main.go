@@ -20,6 +20,7 @@ func main() {
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
+	mouse := flag.Bool("mouse", false, "enable mouse support in the TUI (click/wheel; hold shift to select text); m toggles it at runtime")
 	var o cliOptions
 	flag.StringVar(&o.set, "set", "", "non-interactive: ACL to apply, in setfacl(1) syntax (e.g. 'user:bob:rwxp:fd:allow,owner@:full_set::allow,...') or @NAME for a saved template")
 	flag.StringVar(&o.save, "save", "", "non-interactive: save the ACL of the (first) path as template NAME (use 'yank' for the paste register)")
@@ -60,7 +61,7 @@ func main() {
 	if o.nonInteractive() {
 		os.Exit(runCLI(o, paths, os.Stdout, os.Stdin))
 	}
-	if err := ui.Run(paths...); err != nil {
+	if err := ui.Run(paths, *mouse); err != nil {
 		fmt.Fprintln(os.Stderr, "facl:", err)
 		os.Exit(1)
 	}

@@ -94,6 +94,9 @@ type Model struct {
 
 	audit *acl.AuditReport
 
+	mouse    bool // mouse reporting enabled
+	tableTop int  // screen line of the first ACL row (recorded by mainView)
+
 	newUID, newGID int  // pending ownership change (-1 = keep)
 	chownRecursive bool // ...also for all descendants
 
@@ -387,6 +390,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
 	}
+	return m, nil
+}
+
+// mouseMain handles mouse events on the main screen: wheel scrolls the
+// selection, a click selects a row, a click on the selected row edits it.
+func (m *Model) mouseMain(mm tea.MouseMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case mm.Button == tea.MouseButtonWheelUp:
+		m.cursor -= 3
+	case mm.Button == tea.MouseButtonWheelDown:
+		m.cursor += 3
+	case mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress:
+		idx := m.offset + mm.Y - m.tableTop
+		if mm.Y < m.tableTop || idx < 0 || idx >= len(m.cur) || idx >= m.offset+m.listHeight() {
+			return m, nil
+		}
+		if idx == m.cursor {
+			return m.updateMain(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		m.cursor = idx
+	}
+	m.clampCursor()
 	return m, nil
 }
 
@@ -699,6 +724,9 @@ func (m *Model) filesText() string {
 }
 
 func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if mm, ok := msg.(tea.MouseMsg); ok && m.info != nil {
+		return m.mouseMain(mm)
+	}
 	k, ok := msg.(tea.KeyMsg)
 	if !ok || m.info == nil {
 		return m, nil
@@ -839,6 +867,14 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.askChmod()
 	case "o":
 		return m, m.pickOwner()
+	case "m":
+		m.mouse = !m.mouse
+		if m.mouse {
+			m.setStatus("Mouse on: click a row to select, click it again to edit, wheel scrolls (hold shift to select text)")
+			return m, tea.EnableMouseCellMotion
+		}
+		m.setStatus("Mouse off")
+		return m, tea.DisableMouse
 	case "D":
 		if !m.info.IsDir {
 			m.setStatus("Drift audit only makes sense on a directory")
@@ -1021,7 +1057,13 @@ func (m *Model) applyPrincipalChoice() {
 }
 
 func (m *Model) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch m.editor.Update(msg) {
+	var act editorAction
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		act = m.editor.Mouse(mm)
+	} else {
+		act = m.editor.Update(msg)
+	}
+	switch act {
 	case actCancel:
 		m.scr = scrMain
 	case actPickPrincipal:
@@ -1316,6 +1358,7 @@ func (m *Model) mainView() string {
 	b.WriteString(styleHeader.Render(header) + "\n")
 
 	h := m.listHeight()
+	m.tableTop = strings.Count(b.String(), "\n")
 	for i := m.offset; i < len(m.cur) && i < m.offset+h; i++ {
 		e := m.cur[i]
 		typ := "Allow"
@@ -1382,7 +1425,7 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	second := []string{"A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview", "D", "drift audit"}
+	second := []string{"A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview", "D", "drift audit", "m", "mouse"}
 	if len(m.targets) > 1 {
 		second = append(second, "f", "selection")
 	}
@@ -1391,9 +1434,16 @@ func (m *Model) mainView() string {
 	return lipgloss.NewStyle().MaxWidth(m.width).Render(b.String())
 }
 
-// Run starts the TUI on one or more paths.
-func Run(paths ...string) error {
-	p := tea.NewProgram(New(paths...), tea.WithAltScreen())
+// Run starts the TUI on one or more paths; mouse enables mouse reporting
+// from the start (it can also be toggled with m).
+func Run(paths []string, mouse bool) error {
+	m := New(paths...)
+	opts := []tea.ProgramOption{tea.WithAltScreen()}
+	if mouse {
+		m.mouse = true
+		opts = append(opts, tea.WithMouseCellMotion())
+	}
+	p := tea.NewProgram(m, opts...)
 	final, err := p.Run()
 	if err != nil {
 		return err
