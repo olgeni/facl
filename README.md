@@ -96,23 +96,16 @@ the mode ZFS will derive from the new ACL (`zfs_mode_compute`: ZFS recomputes
 the mode bits from the ACL on every `setfacl`). `Chmod`/`ModeFromACL` are
 checked against real `chmod(2)`/`stat(2)` in the integration tests.
 
-## Non-interactive use
+## Ownership
 
-```
-facl -n path...                         # print ACLs and file-system properties
-facl -n -set ACL [-scope S] path...     # dry run: print the setfacl commands, change nothing
-facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless -y)
-facl -effective user:bob path...        # effective access table
-facl -chmod 750 path...                 # what chmod would leave behind
-facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
-facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
-facl -templates                         # list templates
-facl -audit [-fix [-n|-y]] dir...       # inheritance drift report (exit 3 if any) / repair
-```
-
-`ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
-`-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
-shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
+`o` changes the owner and/or group like the Windows dialog's "Owner: Change"
+(with "Replace owner on subcontainers and objects" for directories). The
+changes are planned like everything else, shown in the apply preview as
+`chown -h` lines and executed with `lchown(2)` **after** the ACL changes, so
+`write_acl` is never given away before `setfacl` has run. Changing the owner
+to another user needs root; without it you can still switch the group to one
+of your own groups. On ZFS the `owner@`/`group@` entries follow the new
+owner automatically; explicit `user:`/`group:` entries are left alone.
 
 ## Yank, paste and templates
 
@@ -140,26 +133,6 @@ with the same propagate plan the apply flow uses: inherited entries rewritten,
 explicit entries kept. The CLI exits 3 when drift is found, so it can run from
 cron. Because it reuses the planning engine, the "should have" side follows the
 dataset's `aclinherit`/`aclmode` exactly.
-
-## Ownership
-
-`o` changes the owner and/or group like the Windows dialog's "Owner: Change"
-(with "Replace owner on subcontainers and objects" for directories). The
-changes are planned like everything else, shown in the apply preview as
-`chown -h` lines and executed with `lchown(2)` **after** the ACL changes, so
-`write_acl` is never given away before `setfacl` has run. Changing the owner
-to another user needs root; without it you can still switch the group to one
-of your own groups. On ZFS the `owner@`/`group@` entries follow the new
-owner automatically; explicit `user:`/`group:` entries are left alone.
-
-## Audit and alarm entries
-
-NFSv4 also defines `audit` and `alarm` ACE types (with the `S`/`F` "successful
-/ failed access" flags that `getfacl` prints as empty columns). The FreeBSD
-kernel refuses to store them (`acl_nfs4_check()`: "Disallow
-ACL_ENTRY_TYPE_AUDIT and ACL_ENTRY_TYPE_ALARM for now", `acl_set_file` fails
-with EINVAL), so facl parses them only to report that clearly; ZFS's access
-check would otherwise even treat them like allow entries.
 
 ## Several paths
 
@@ -196,6 +169,33 @@ when an entry will not be inherited as written (e.g. `write_acl` under
 Each file is changed with a single `setfacl -x … -a … -` invocation (paths
 on stdin), computed as a minimal diff against the current ACL, so the
 replacement is atomic per file and the preview shows exactly what will run.
+
+## Audit and alarm entries
+
+NFSv4 also defines `audit` and `alarm` ACE types (with the `S`/`F` "successful
+/ failed access" flags that `getfacl` prints as empty columns). The FreeBSD
+kernel refuses to store them (`acl_nfs4_check()`: "Disallow
+ACL_ENTRY_TYPE_AUDIT and ACL_ENTRY_TYPE_ALARM for now", `acl_set_file` fails
+with EINVAL), so facl parses them only to report that clearly; ZFS's access
+check would otherwise even treat them like allow entries.
+
+## Non-interactive use
+
+```
+facl -n path...                         # print ACLs and file-system properties
+facl -n -set ACL [-scope S] path...     # dry run: print the setfacl commands, change nothing
+facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless -y)
+facl -effective user:bob path...        # effective access table
+facl -chmod 750 path...                 # what chmod would leave behind
+facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
+facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
+facl -templates                         # list templates
+facl -audit [-fix [-n|-y]] dir...       # inheritance drift report (exit 3 if any) / repair
+```
+
+`ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
+`-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
+shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
 
 ## Tests
 
