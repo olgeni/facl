@@ -15,6 +15,7 @@ go install github.com/olgeni/facl@latest      # or: go build -o facl .
 facl /some/zfs/path
 ./facl /srv/a /srv/b /srv/c.txt   # edit one ACL and apply it to all of them
 go test ./...                     # unit tests + kernel-backed integration tests
+man ./facl.1                      # manual page
 ```
 
 ## Main screen
@@ -165,6 +166,11 @@ modelled exactly like `zfs_acl_chmod()` lays them out: mode deny entries,
 then inherited entries, then the mode allow entries. The entry editor warns
 when an entry will not be inherited as written (e.g. `write_acl` under
 `restricted`).
+
+Before anything runs, the plan is pre-flighted for the current user: paths
+where `setfacl` will probably be refused (not the owner, no `write_acl`) or
+where a `chown` needs root / group membership are flagged in the preview (the
+kernel still has the last word).
 
 Each file is changed with a single `setfacl -x … -a … -` invocation (paths
 on stdin), computed as a minimal diff against the current ACL, so the

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/viewport"
@@ -1215,6 +1216,16 @@ func (m *Model) planText() string {
 	for _, e := range p.Errors {
 		b.WriteString(styleWarn.Render("warning: "+e.Error()) + "\n")
 	}
+	if probs := preflight(p, m.path); len(probs) > 0 {
+		b.WriteString(styleErr.Render(fmt.Sprintf("⚠ %d change(s) will probably be refused for the current user:", len(probs))) + "\n")
+		for i, pr := range probs {
+			if i == 6 {
+				b.WriteString(styleMuted.Render(fmt.Sprintf("  … and %d more", len(probs)-6)) + "\n")
+				break
+			}
+			b.WriteString(styleWarn.Render("  "+pr.String()) + "\n")
+		}
+	}
 	b.WriteString("\n")
 	groups := p.Groups()
 	for i, g := range groups {
@@ -1530,4 +1541,17 @@ func chmodWarning(p acl.FSProps, short bool) string {
 		return styleWarn.Render("⚠ chmod discards non-trivial ACLs on this file system (c to preview)")
 	}
 	return ""
+}
+
+// preflight runs Plan.Preflight for the current user (best effort).
+func preflight(p *acl.Plan, path string) []acl.Problem {
+	me, err := user.Current()
+	if err != nil {
+		return nil
+	}
+	id, err := acl.IdentityFor("user:" + me.Username)
+	if err != nil {
+		return nil
+	}
+	return p.Preflight(id, acl.OwnerImplied(path))
 }

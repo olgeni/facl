@@ -1,0 +1,277 @@
+.Dd August 21, 2026
+.Dt FACL 1
+.Os
+.Sh NAME
+.Nm facl
+.Nd terminal UI and CLI for NFSv4 ACLs
+.Sh SYNOPSIS
+.Nm
+.Op Fl mouse
+.Op Ar path ...
+.Nm
+.Fl n
+.Op Fl set Ar acl
+.Op Fl scope Ar scope
+.Ar path ...
+.Nm
+.Fl set Ar acl
+.Op Fl scope Ar scope
+.Op Fl y
+.Ar path ...
+.Nm
+.Op Fl n
+.Fl chown Ar spec
+.Op Fl R
+.Ar path ...
+.Nm
+.Fl effective Ar principal
+.Ar path ...
+.Nm
+.Fl chmod Ar mode
+.Ar path ...
+.Nm
+.Fl audit
+.Op Fl fix Op Fl n | Fl y
+.Ar dir ...
+.Nm
+.Fl save Ar name
+.Ar path
+.Nm
+.Fl templates
+.Nm
+.Fl version
+.Sh DESCRIPTION
+.Nm
+is an interactive editor for NFSv4 access control lists, modelled after the
+Windows
+.Dq Advanced Security Settings
+dialog.
+It reads ACLs with
+.Xr getfacl 1
+and writes them with
+.Xr setfacl 1 ,
+and works on any file system with NFSv4 ACLs: ZFS, UFS mounted with
+.Cm nfsv4acls ,
+and NFSv4 client mounts.
+.Pp
+Without options
+.Nm
+opens the TUI on
+.Ar path
+.Pq default Pa \&.
+or, when several paths are given, loads the ACL of the first one and applies
+the edited ACL to all of them.
+The main screen lists one row per ACL entry (ACE); order matters, the first
+matching entry wins.
+An entry editor offers the Windows vocabulary
+.Pq Dq This folder, subfolders and files , basic and advanced permissions
+mapped onto the NFSv4 inheritance flags and permission bits.
+Changes are previewed as the exact
+.Xr setfacl 1
+commands before they run.
+.Pp
+Descendants are modelled the way the kernel treats them: on ZFS the dataset's
+.Sy aclinherit
+and
+.Sy aclmode
+properties are read and honoured (for instance
+.Cm restricted
+strips write_acl/write_owner from inherited allow entries, and a plain
+.Xr chmod 1
+under
+.Cm aclmode=discard
+throws the ACL away); on UFS the generic kernel rules apply.
+.Ss Keys
+Press
+.Ic h
+in the TUI for the key map and
+.Ic \&?
+for the full help.
+The most important keys on the main screen are:
+.Bl -tag -width "A / ctrl+s" -compact
+.It Ic enter
+edit the selected entry
+.It Ic a , d
+add, remove an entry
+.It Ic K , J
+move an entry up, down
+.It Ic u
+undo
+.It Ic b
+reset to the trivial ACL implied by the mode
+.It Ic i
+convert or drop inherited entries
+.It Ic A / ctrl+s
+apply: choose the scope (this object only, propagate to descendants, replace
+all child permission entries), preview, confirm
+.It Ic o
+change owner and group
+.It Ic E
+effective access of a user or group, bit by bit
+.It Ic c
+preview what
+.Xr chmod 1
+would leave of the ACL
+.It Ic D
+drift audit: descendants whose inherited entries no longer match what the tree
+would propagate
+.It Ic y , p , Y , P
+yank and paste the ACL, save and pick named templates
+.It Ic m
+toggle mouse support
+.It Ic q
+quit
+.El
+.Ss Options
+.Bl -tag -width Ds
+.It Fl mouse
+Start with mouse support enabled (click to select, click again to edit, wheel
+to scroll; hold shift to select text).
+.It Fl n
+Dry run: print what would be done and change nothing.
+Without
+.Fl set ,
+print the current ACLs and file-system properties.
+.It Fl set Ar acl
+Non-interactive: apply
+.Ar acl ,
+given in
+.Xr setfacl 1
+syntax
+.Pq e.g. Ql user:bob:rwxp:fd:allow,owner@:full_set::allow,... ,
+or
+.Ar @name
+for a saved template.
+Regular files receive it without inheritance flags.
+The plan is printed and, unless
+.Fl n
+or
+.Fl y
+is given, confirmed on standard input.
+.It Fl scope Ar scope
+With
+.Fl set
+on directories:
+.Cm this
+(default),
+.Cm propagate
+(also rewrite the inherited entries of every descendant, keeping their explicit
+entries) or
+.Cm replace
+(every descendant gets only the inherited entries plus the trivial entries for
+its own mode).
+.It Fl y
+Apply without asking.
+.It Fl chown Ar spec
+Change ownership:
+.Ar spec
+is
+.Ar user ,
+.Ar :group
+or
+.Ar user:group ,
+by name or numeric id.
+May be combined with
+.Fl set ;
+ownership changes run after the ACL changes.
+Changing the owner to another user requires root.
+.It Fl R
+With
+.Fl chown ,
+also change the ownership of all descendants (symbolic links are neither
+followed nor changed).
+.It Fl effective Ar principal
+Print the effective access of
+.Ar user:NAME
+(with all of its groups) or
+.Ar group:NAME
+for each path: for each permission bit the first non-inherit-only entry that
+matches decides, otherwise the bit is not granted; owner-implied bits and
+superuser privilege are reported as such.
+.It Fl chmod Ar mode
+Print the ACL a
+.Xr chmod 2
+to
+.Ar mode
+(octal or symbolic) would leave behind under the file system's
+.Sy aclmode .
+.It Fl audit
+For each directory, report descendants whose inherited entries are not what
+propagating the tree's current ACLs would give.
+Exits with status 3 when drift is found.
+.It Fl fix
+With
+.Fl audit ,
+repair the drift by propagating (asks unless
+.Fl y ;
+with
+.Fl n
+only the commands are shown).
+.It Fl save Ar name
+Save the ACL of
+.Ar path
+as template
+.Ar name .
+.It Fl templates
+List saved templates.
+.It Fl version
+Print the version and exit.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width FACL_STATE_DIR
+.It Ev XDG_STATE_HOME
+Base of the state directory; templates and the yank register live in
+.Pa $XDG_STATE_HOME/facl
+.Pq default Pa ~/.local/state/facl .
+.It Ev FACL_STATE_DIR
+Overrides the state directory.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.local/state/facl/ Ns Ar name Ns Pa .acl
+Saved templates, in
+.Xr getfacl 1
+format with a comment header, directly usable with
+.Ql setfacl -b -M FILE PATH .
+The yank register is the template named
+.Cm yank .
+.El
+.Sh EXIT STATUS
+0 on success, 1 on error, 2 when an apply was declined at the prompt, 3 when
+.Fl audit
+found drift.
+.Sh EXAMPLES
+Edit the ACL of a directory interactively:
+.Pp
+.Dl facl /srv/projects
+.Pp
+Show what applying a template with propagation would run, without changing
+anything:
+.Pp
+.Dl facl -n -set @web-project -scope propagate /srv/www
+.Pp
+Check a tree for inheritance drift from cron:
+.Pp
+.Dl facl -audit /srv/projects || mail -s 'ACL drift' root
+.Pp
+What can bob do here?
+.Pp
+.Dl facl -effective user:bob /srv/projects/secret
+.Sh SEE ALSO
+.Xr getfacl 1 ,
+.Xr setfacl 1 ,
+.Xr acl 3 ,
+.Xr zfsprops 7 ,
+.Xr acl 9
+.Sh CAVEATS
+NFSv4
+.Cm audit
+and
+.Cm alarm
+entries are refused by the
+.Fx
+kernel and therefore not supported.
+On NFSv4 client mounts inheritance is performed by the server; the file-system
+semantics
+.Nm
+assumes may not match the server's.

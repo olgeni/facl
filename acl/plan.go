@@ -43,11 +43,12 @@ func (s Scope) String() string {
 
 // Step is the change planned for one path.
 type Step struct {
-	Path  string
-	IsDir bool
-	Old   ACL
-	New   ACL
-	Edit  Edit
+	Path     string
+	IsDir    bool
+	UID, GID int // current owner (for Preflight)
+	Old      ACL
+	New      ACL
+	Edit     Edit
 }
 
 // Args returns the setfacl arguments for the step (empty if no change).
@@ -126,7 +127,7 @@ func BuildPlan(root *FileInfo, newACL ACL, scope Scope, props FSProps) (*Plan, e
 		return nil, err
 	}
 	p := &Plan{Props: props}
-	p.Steps = append(p.Steps, Step{Path: root.Path, IsDir: root.IsDir, Old: root.ACL, New: newACL, Edit: Diff(root.ACL, newACL)})
+	p.Steps = append(p.Steps, Step{Path: root.Path, IsDir: root.IsDir, UID: root.UID, GID: root.GID, Old: root.ACL, New: newACL, Edit: Diff(root.ACL, newACL)})
 	if scope == ScopeThisOnly || !root.IsDir {
 		return p, nil
 	}
@@ -169,7 +170,7 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 			// cannot set an empty ACL; fall back to the trivial one
 			final = TrivialFromMode(fi.Mode)
 		}
-		p.Steps = append(p.Steps, Step{Path: fi.Path, IsDir: fi.IsDir, Old: fi.ACL, New: final, Edit: Diff(fi.ACL, final)})
+		p.Steps = append(p.Steps, Step{Path: fi.Path, IsDir: fi.IsDir, UID: fi.UID, GID: fi.GID, Old: fi.ACL, New: final, Edit: Diff(fi.ACL, final)})
 		if fi.IsDir {
 			p.walk(fi.Path, final, scope)
 		}

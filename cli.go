@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"strings"
 
 	"github.com/olgeni/facl/acl"
@@ -267,6 +268,13 @@ func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, r
 	fmt.Fprintln(out)
 	for _, e := range p.Errors {
 		fmt.Fprintf(out, "# warning: %v\n", e)
+	}
+	if me, err := user.Current(); err == nil {
+		if id, err := acl.IdentityFor("user:" + me.Username); err == nil {
+			for _, pr := range p.Preflight(id, acl.OwnerImplied(root.Path)) {
+				fmt.Fprintf(out, "# warning: %s\n", pr)
+			}
+		}
 	}
 	for _, g := range p.Groups() {
 		fmt.Fprintf(out, "%s <<'EOF'\n", acl.CommandLine(g.Args, "-"))
