@@ -240,3 +240,7 @@ The `access(2)` comparison skips when running as root.
 * `ui` package: drives the bubbletea model with synthetic key presses
   (navigation, reorder, undo, editor, picker, apply flow, rendering at
   60–140 columns).
+
+## License
+
+BSD 2-Clause, see `LICENSE`.
