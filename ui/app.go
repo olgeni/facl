@@ -23,6 +23,7 @@ const (
 	scrBusy
 	scrResult
 	scrHelp
+	scrEffective
 )
 
 type (
@@ -73,6 +74,9 @@ type Model struct {
 
 	users, groups  []acl.Principal
 	principalsDone bool
+
+	effID  acl.Identity
+	effRes acl.Results
 
 	plan     *acl.Plan
 	scope    acl.Scope
@@ -238,6 +242,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
+	case scrEffective:
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "esc", "q":
+				m.scr = scrMain
+				return m, nil
+			case "E", "enter", "e":
+				return m, m.pickIdentity()
+			}
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -375,9 +392,110 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.load()
 	case "A", "ctrl+s":
 		return m, m.startApply()
+	case "E":
+		return m, m.pickIdentity()
 	}
 	m.clampCursor()
 	return m, nil
+}
+
+// pickIdentity opens the user/group picker for the Effective Access screen.
+func (m *Model) pickIdentity() tea.Cmd {
+	if m.formVals.str == "" || m.formVals.str == manualPrincipal {
+		m.formVals.str = m.effID.Label
+	}
+	back := func(m *Model) {
+		if m.effRes == (acl.Results{}) {
+			m.scr = scrMain
+		} else {
+			m.scr = scrEffective
+		}
+	}
+	return m.openForm(identityForm(m.users, m.groups, &m.formVals.str), func(m *Model) tea.Cmd {
+		if m.formVals.str == manualPrincipal {
+			m.formVals.str = ""
+			return m.openForm(manualIdentityForm(&m.formVals.str), func(m *Model) tea.Cmd {
+				m.showEffective(m.formVals.str)
+				return nil
+			}, back)
+		}
+		m.showEffective(m.formVals.str)
+		return nil
+	}, back)
+}
+
+// showEffective evaluates the current (edited) ACL for spec and shows it.
+func (m *Model) showEffective(spec string) {
+	id, err := acl.IdentityFor(spec)
+	if err != nil {
+		m.scr = scrMain
+		m.setError(err.Error())
+		return
+	}
+	m.effID = id
+	m.effRes = acl.EffectiveAccess(m.cur, m.info.UID, m.info.GID, id, acl.OwnerImplied(m.path))
+	m.vp.SetContent(m.effectiveText())
+	m.vp.GotoTop()
+	m.scr = scrEffective
+}
+
+func (m *Model) effectiveText() string {
+	var b strings.Builder
+	id, res := m.effID, m.effRes
+	fmt.Fprintf(&b, "%s %s  %s\n", styleLabel.Render("Identity:"), styleValue.Render(id.Label), styleMuted.Render("("+id.Describe()+")"))
+	own := fmt.Sprintf("owner %s (%d), group %s (%d)", m.info.Owner, m.info.UID, m.info.Group, m.info.GID)
+	fmt.Fprintf(&b, "%s %s  %s\n", styleLabel.Render("Object:  "), fitLeft(m.path, m.width-len(own)-13), styleMuted.Render(own))
+	if m.modified() {
+		b.WriteString(styleWarn.Render("Evaluated against the edited ACL (pending changes included).") + "\n")
+	}
+	b.WriteString("\n")
+	granted := res.Granted()
+	fmt.Fprintf(&b, "%s %s  %s\n", styleLabel.Render("Effective access:"), styleValue.Render(acl.Summary(granted)), styleMuted.Render(granted.Short()))
+	var sets []string
+	for _, p := range acl.Presets {
+		mark := "✘"
+		if granted&p.Perms == p.Perms {
+			mark = "✔"
+		}
+		sets = append(sets, mark+" "+p.Name)
+	}
+	fmt.Fprintf(&b, "%s %s\n\n", styleLabel.Render("Basic sets:      "), strings.Join(sets, "   "))
+
+	lw := 20
+	if m.width >= 110 {
+		lw = 30
+	}
+	fmt.Fprintf(&b, "%s\n", styleHeader.Render(fit("   Permission", 22+lw)+fit("Result", 18)+"Decided by"))
+	for i, r := range res {
+		pi := acl.PermTable[i]
+		mark, st := "–", styleMuted
+		switch r.Verdict {
+		case acl.Allowed, acl.Implied, acl.Privileged:
+			mark, st = "✔", styleAllow
+		case acl.Denied:
+			mark, st = "✘", styleDeny
+		}
+		by := ""
+		if r.Entry >= 0 && r.Entry < len(m.cur) {
+			by = fmt.Sprintf("#%d %s", r.Entry, m.cur[r.Entry].String())
+			if r.Verdict == acl.Privileged {
+				by = "(uid 0; privilege overrides " + by + ")"
+			}
+		} else if r.Verdict == acl.NotGranted {
+			by = "(no matching entry: implicit deny)"
+		} else if r.Verdict == acl.Implied {
+			by = "(owner; granted by the kernel regardless of the ACL)"
+		} else if r.Verdict == acl.Privileged {
+			by = "(uid 0; granted by privilege)"
+		}
+		line := fmt.Sprintf(" %s %c  %-16s %s", mark, pi.Short, pi.Long, fit(pi.Label, lw)) + " " + fit(r.Verdict.String(), 17) + " " + by
+		b.WriteString(st.Render(fit(line, m.width-1)) + "\n")
+	}
+	b.WriteString("\n" + styleMuted.Render("Notes: entries are scanned top to bottom and the first one that matches the identity and mentions a bit decides;") + "\n")
+	b.WriteString(styleMuted.Render("inherit-only entries are skipped. delete also depends on delete_child of the parent directory; execute on a") + "\n")
+	b.WriteString(styleMuted.Render("regular file also needs an x bit in its mode. Owner-implied bits follow the file system (ZFS: read_acl, read_attributes,") + "\n")
+	b.WriteString(styleMuted.Render("write_acl; UFS: + write_attributes). The superuser is granted everything the ACL does not allow via privileges.") + "\n")
+	return b.String()
 }
 
 // pickPrincipal opens the principal picker for the editor.
@@ -575,6 +693,8 @@ func (m *Model) View() string {
 		return m.frame("Apply changes — result", m.vp.View(), helpLine("enter/esc", "back (reloads the ACL)"))
 	case scrHelp:
 		return m.frame("Help", m.vp.View(), helpLine("esc/q", "back", "↑↓", "scroll"))
+	case scrEffective:
+		return m.frame("Effective access", m.vp.View(), helpLine("E/enter", "another user or group", "esc", "back", "↑↓", "scroll"))
 	case scrBusy:
 		return m.frame("Working", "\n  "+m.busyMsg+"\n", "")
 	}

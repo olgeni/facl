@@ -26,6 +26,7 @@ go test ./...          # unit tests + kernel-backed integration tests
 | `b` | reset to the trivial ACL implied by the mode (`setfacl -b`) |
 | `i` | inheritance: convert inherited (`I`) entries to explicit ones, or drop them |
 | `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
+| `E` | effective access: what a user or group can do here (see below) |
 | `r` | reload from disk |
 | `?` | help, `q` quit |
 
@@ -52,6 +53,18 @@ go test ./...          # unit tests + kernel-backed integration tests
   `read_set` + `x` + `s`, Read = `read_set` + `s`, Write = `write_set`.
   **Advanced** toggles the 14 individual bits (`rwxpDdaARWcCos`).
 
+## Effective access (`E`)
+
+Pick a user (evaluated with all of its groups) or a group, and see, bit by
+bit, what the ACL *as currently edited* grants: entries are scanned top to
+bottom, inherit-only entries are skipped, and the first entry that matches the
+identity and mentions a bit decides (`allowed` / `denied`), otherwise the bit
+is `not granted` (NFSv4 implicit deny). The owner's kernel-implied bits
+(ZFS: read_acl, read_attributes, write_acl; UFS: also write_attributes) and the
+superuser's privileges are shown as such. This mirrors `zfs_zaccess()` /
+`vaccess_acl_nfs4()`, and is checked against `access(2)` in the integration
+tests.
+
 ## Apply scopes (directories)
 
 * **This folder only** — change just this ACL.
@@ -75,7 +88,8 @@ replacement is atomic per file and the preview shows exactly what will run.
   system and `setfacl` exists): trivial ACL == `setfacl -b` for 21 modes;
   inheritance == what ZFS actually gives new children (including
   grandchildren); diff scripts apply exactly; propagate/replace plans are
-  correct and idempotent; symlinks are skipped.
+  correct and idempotent; symlinks are skipped; effective access for the
+  current user agrees with `access(2)` for a set of allow/deny shapes.
 * `ui` package: drives the bubbletea model with synthetic key presses
   (navigation, reorder, undo, editor, picker, apply flow, rendering at
   60–140 columns).

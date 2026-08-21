@@ -396,7 +396,7 @@ func TestViewsRenderWithoutPanic(t *testing.T) {
 		}
 	}
 	press(m, "?")
-	if m.scr != scrHelp || !strings.Contains(m.View(), "Applies to") {
+	if m.scr != scrHelp || !strings.Contains(m.View(), "Main screen") {
 		t.Error("help view")
 	}
 	press(m, "esc")
@@ -443,5 +443,45 @@ func TestWrapCommand(t *testing.T) {
 		if strings.HasSuffix(line, ", \\") {
 			t.Fatalf("comma continuation would split the shell word: %q", line)
 		}
+	}
+}
+
+func TestEffectiveAccessScreen(t *testing.T) {
+	m := testModel(t, true, "user:root:w::deny,everyone@:r-x::allow,owner@:rwxpDdaARWcCos::allow")
+	m.info.UID, m.info.GID = 1001, 1001
+	// E opens the picker (starts in filter mode): type "root", enter selects user:root
+	press(m, "E")
+	if m.scr != scrForm {
+		t.Fatalf("scr = %v, want form", m.scr)
+	}
+	press(m, "r", "o", "o", "t", "enter")
+	if m.scr != scrEffective {
+		t.Fatalf("scr = %v, want effective", m.scr)
+	}
+	if m.effID.UID != 0 || m.effID.Label != "user:root" {
+		t.Fatalf("identity = %+v", m.effID)
+	}
+	v := m.View()
+	for _, want := range []string{"user:root", "superuser", "write_data", "privilege overrides #0 user:root"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("view lacks %q:\n%s", want, v)
+		}
+	}
+	// root: everything the ACL does not allow is granted via privilege,
+	// including the bit explicitly denied to user:root
+	res := m.effRes
+	if res[1].Verdict != acl.Privileged || res[1].Entry != 0 || res[0].Verdict != acl.Allowed || res[3].Verdict != acl.Privileged {
+		t.Fatalf("verdicts r=%v w=%v p=%v", res[0].Verdict, res[1].Verdict, res[3].Verdict)
+	}
+	// esc goes back to the main screen
+	press(m, "esc")
+	if m.scr != scrMain {
+		t.Fatalf("scr after esc = %v", m.scr)
+	}
+	// picker aborted with esc returns to main when nothing shown yet
+	m2 := testModel(t, false, "everyone@:r::allow")
+	press(m2, "E", "esc")
+	if m2.scr != scrMain {
+		t.Fatalf("scr after aborted picker = %v", m2.scr)
 	}
 }

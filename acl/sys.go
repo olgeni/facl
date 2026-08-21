@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -83,6 +84,10 @@ func LoadMany(paths []string) ([]FileInfo, error) {
 		}
 		infos[i].Mode = st.Mode()
 		infos[i].IsDir = st.IsDir()
+		infos[i].UID, infos[i].GID = -1, -1
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			infos[i].UID, infos[i].GID = int(sys.Uid), int(sys.Gid)
+		}
 	}
 	return infos, nil
 }
@@ -106,4 +111,30 @@ func RunSetfacl(args []string, files []string) error {
 		return fmt.Errorf("%s", msg)
 	}
 	return nil
+}
+
+// IsZFS reports whether path lives on a ZFS file system.
+func IsZFS(path string) bool {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil {
+		return false
+	}
+	n := 0
+	for n < len(st.Fstypename) && st.Fstypename[n] != 0 {
+		n++
+	}
+	b := make([]byte, n)
+	for i := 0; i < n; i++ {
+		b[i] = byte(st.Fstypename[i])
+	}
+	return string(b) == "zfs"
+}
+
+// OwnerImplied returns the permissions the kernel grants the owner of path
+// implicitly (see EffectiveAccess).
+func OwnerImplied(path string) Perm {
+	if IsZFS(path) {
+		return OwnerImpliedZFS
+	}
+	return OwnerImpliedGeneric
 }

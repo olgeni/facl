@@ -231,6 +231,8 @@ type FileInfo struct {
 	Group string
 	Mode  fs.FileMode // permission bits (and type bits) from stat
 	IsDir bool
+	UID   int // numeric owner/group from stat (-1 if unknown)
+	GID   int
 	ACL   ACL
 }
 

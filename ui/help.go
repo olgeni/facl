@@ -14,6 +14,8 @@ Main screen
   b              reset to the trivial ACL implied by the mode (like setfacl -b)
   i              inheritance: convert inherited entries to explicit, or drop them
   A / ctrl+s     apply (choose scope, preview the setfacl commands, confirm)
+  E              effective access: what a given user or group can do here
+                 (evaluated against the ACL as currently edited)
   r              reload from disk (discards pending changes)
   ?              this help            q / ctrl+c   quit
 

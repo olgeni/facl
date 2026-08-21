@@ -7,9 +7,12 @@ package acl
 import (
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func nfs4TempDir(t *testing.T) string {
@@ -353,5 +356,81 @@ func TestIntegrationLoadManyAndSpaces(t *testing.T) {
 	// error reporting from setfacl
 	if err := RunSetfacl([]string{"-x", "99"}, []string{p1}); err == nil {
 		t.Error("expected an error for -x 99")
+	}
+}
+
+// TestIntegrationEffectiveAccessMatchesAccess2 compares EffectiveAccess with
+// what access(2) says for the current user on real files.
+func TestIntegrationEffectiveAccessMatchesAccess2(t *testing.T) {
+	dir := nfs4TempDir(t)
+	if os.Getuid() == 0 {
+		t.Skip("running as root: access(2) is privileged")
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	id, err := IdentityFor("user:" + me.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	implied := OwnerImplied(dir)
+	f := filepath.Join(dir, "f")
+	if err := os.WriteFile(f, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0755); err != nil {
+		t.Fatal(err)
+	}
+	u := "user:" + me.Username
+	shapes := []string{
+		u + ":r::deny,everyone@:rwx::allow",
+		"group:wheel:w::deny,everyone@:rw::allow",
+		"owner@:w::deny,owner@:rwx::allow,everyone@:r::allow",
+		"everyone@:r::allow",
+		"everyone@:rwx::allow," + u + ":x::deny",
+		"group@:rwx::allow",
+		"group@:x::deny,everyone@:rwx::allow",
+		u + ":rwx::allow",
+		"everyone@:x::allow",
+	}
+	check := func(path string, fi *FileInfo, checkX bool) {
+		t.Helper()
+		res := EffectiveAccess(fi.ACL, fi.UID, fi.GID, id, implied)
+		got := res.Granted()
+		probe := func(bit Perm, mode uint32) {
+			t.Helper()
+			want := unix.Access(path, mode) == nil
+			if (got&bit != 0) != want {
+				t.Errorf("%s: %s → access(2) %v but EffectiveAccess %v (ACL %s)", path, bit.Short(), want, got&bit != 0, fi.ACL.String())
+			}
+		}
+		probe(ReadData, unix.R_OK)
+		probe(WriteData, unix.W_OK)
+		if checkX {
+			probe(Execute, unix.X_OK)
+		}
+	}
+	for _, s := range shapes {
+		for _, path := range []string{f, d} {
+			entries := s
+			if path == d {
+				// an inherit-only entry must be ignored on the directory itself
+				entries = u + ":rwx:fi:deny," + s
+			}
+			setACL(t, path, entries)
+			fi, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fi.ACL.Equal(mustACL(t, entries)) {
+				t.Fatalf("%s: kernel rewrote ACL to %s", path, fi.ACL.String())
+			}
+			// execute on regular files additionally requires an x bit in the
+			// mode, which ZFS derives from the owner@/group@/everyone@ entries;
+			// only compare x on the directory.
+			check(path, fi, path == d)
+		}
 	}
 }

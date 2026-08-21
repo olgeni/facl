@@ -96,3 +96,38 @@ func inheritanceForm(n int, value *int) *huh.Form {
 func principalFromChoice(s string) (acl.Entry, error) {
 	return acl.ParsePrincipal(strings.TrimSpace(s))
 }
+
+// identityForm picks the user or group whose effective access to show.
+func identityForm(users, groups []acl.Principal, value *string) *huh.Form {
+	opts := []huh.Option[string]{
+		huh.NewOption("✎ Type a user or group manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
+	}
+	for _, u := range users {
+		opts = append(opts, huh.NewOption(fmt.Sprintf("user:%-20s (uid %d)", u.Name, u.ID), "user:"+u.Name))
+	}
+	for _, g := range groups {
+		opts = append(opts, huh.NewOption(fmt.Sprintf("group:%-19s (gid %d)", g.Name, g.ID), "group:"+g.Name))
+	}
+	sel := huh.NewSelect[string]().
+		Title("Effective access for…").
+		Description("Type to filter. A user is evaluated with all of its groups; a group as a member of that group only.").
+		Options(opts...).
+		Filtering(true).
+		Height(16).
+		Value(value)
+	return newForm(sel)
+}
+
+// manualIdentityForm asks for a user/group spec and validates it.
+func manualIdentityForm(value *string) *huh.Form {
+	in := huh.NewInput().
+		Title("User or group").
+		Description("user:NAME, group:NAME, user:UID, group:GID (or just a user name)").
+		Placeholder("user:bob").
+		Value(value).
+		Validate(func(s string) error {
+			_, err := acl.IdentityFor(s)
+			return err
+		})
+	return newForm(in)
+}
