@@ -322,7 +322,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case scrHelp:
 		if k, ok := msg.(tea.KeyMsg); ok {
 			switch k.String() {
-			case "esc", "q", "?", "enter":
+			case "esc", "q", "?", "h", "enter":
 				m.scr = m.prevScr
 				return m, nil
 			}
@@ -757,6 +757,10 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "?", "f1":
 		m.vp.SetContent(helpText)
+		m.vp.GotoTop()
+		m.prevScr, m.scr = scrMain, scrHelp
+	case "h":
+		m.vp.SetContent(keymapText)
 		m.vp.GotoTop()
 		m.prevScr, m.scr = scrMain, scrHelp
 	case "up", "k":
@@ -1433,14 +1437,21 @@ func (m *Model) mainView() string {
 	default:
 		b.WriteString("\n")
 	}
-	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	b.WriteString(" " + helpLine("A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview") + "\n")
-	third := []string{"D", "drift audit", "m", "mouse"}
-	if len(m.targets) > 1 {
-		third = append(third, "f", "selection")
+	if m.width < 96 {
+		// narrow console: keep it to what fits and point at the key map
+		b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "u", "undo") + "\n")
+		b.WriteString(" " + helpLine("A", "apply", "o", "owner", "y/p", "yank/paste", "E", "effective", "c", "chmod") + "\n")
+		b.WriteString(" " + helpLine("h", "all keys", "?", "help", "q", "quit"))
+	} else {
+		b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
+		b.WriteString(" " + helpLine("A", "apply", "o", "owner", "y/p", "yank/paste", "Y/P", "templates", "E", "effective access", "c", "chmod preview") + "\n")
+		third := []string{"D", "drift audit", "m", "mouse"}
+		if len(m.targets) > 1 {
+			third = append(third, "f", "selection")
+		}
+		third = append(third, "h", "all keys", "r", "reload", "?", "help", "q", "quit")
+		b.WriteString(" " + helpLine(third...))
 	}
-	third = append(third, "r", "reload", "?", "help", "q", "quit")
-	b.WriteString(" " + helpLine(third...))
 	return lipgloss.NewStyle().MaxWidth(m.width).Render(b.String())
 }
 

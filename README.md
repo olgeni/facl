@@ -39,6 +39,7 @@ go test ./...                     # unit tests + kernel-backed integration tests
 | `c` | chmod preview: what `chmod` to a mode would leave of the ACL (`enter` takes it as the edit) |
 | `m` | toggle mouse support (or start with `facl -mouse`): click selects, click again edits, wheel scrolls, editor checkboxes/buttons clickable; hold shift to select text |
 | `r` | reload from disk |
+| `h` | key-map popup (the footer is abbreviated below 96 columns) |
 | `?` | help, `q` quit |
 
 ## Entry editor

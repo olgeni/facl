@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/charmbracelet/lipgloss"
 	"os/user"
 	"reflect"
 	"strings"
@@ -932,3 +933,34 @@ func TestCtrlZSuspends(t *testing.T) {
 		t.Fatal("resume changed state")
 	}
 }
+
+func TestKeymapPopupAndNarrowFooter(t *testing.T) {
+	m := testModel(t, true, "everyone@:r::allow,"+trivialDir)
+	press(m, "h")
+	if m.scr != scrHelp || !strings.Contains(m.View(), "Keys — main screen") {
+		t.Fatalf("h: scr=%v", m.scr)
+	}
+	press(m, "h")
+	if m.scr != scrMain {
+		t.Fatalf("h again should close: scr=%v", m.scr)
+	}
+	// every key-map line fits in 78 columns
+	for _, line := range strings.Split(keymapText, "\n") {
+		if n := len([]rune(line)); n > 78 {
+			t.Errorf("keymap line too long (%d): %q", n, line)
+		}
+	}
+	// narrow footer: no line wider than the terminal
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	lines := strings.Split(m.View(), "\n")
+	for _, l := range lines[len(lines)-3:] {
+		if w := lipglossWidth(l); w > 80 {
+			t.Errorf("footer line wider than 80 (%d): %q", w, l)
+		}
+	}
+	if !strings.Contains(lines[len(lines)-1], "all keys") {
+		t.Fatalf("narrow footer should point at h: %q", lines[len(lines)-1])
+	}
+}
+
+func lipglossWidth(s string) int { return lipgloss.Width(s) }

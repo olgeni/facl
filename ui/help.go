@@ -92,3 +92,30 @@ Apply scopes (directories)
 Everything is applied with setfacl -x/-a edits computed by diffing the old
 and new ACL, so each file is rewritten atomically and exactly as previewed.
 `
+
+// keymapText is the compact key reference shown by h (fits 78 columns).
+const keymapText = `Keys — main screen
+
+  ↑/↓ j/k  pgup/pgdn  home/end   move          enter / e   edit entry
+  a    add entry                              d / x / del remove entry
+  K / J (shift+↑/↓)  move entry up / down      u           undo
+  b    reset to trivial ACL (setfacl -b)      i           inheritance menu
+  A / ctrl+s  apply (scope → preview → confirm)
+  o    change owner / group                   E           effective access
+  y / p  yank / paste the ACL                 Y / P       save / pick template
+  c    chmod preview                          D           drift audit (dirs)
+  f    list the selected paths (several paths on the command line)
+  m    toggle mouse                           r           reload from disk
+  h    this key map                           ?           full help
+  ctrl+z  suspend                             q / ctrl+c  quit
+
+Keys — entry editor
+
+  ↑/↓ tab/shift+tab  move / jump section     ←/→         column or value
+  space / enter      toggle / activate       ctrl+s / f10  OK
+  esc                cancel
+
+Keys — other screens
+
+  ↑/↓  scroll        enter  act (apply, fix, take, pick…)   esc  back
+`
