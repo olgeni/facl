@@ -149,47 +149,92 @@ func BuildPlanProgress(root *FileInfo, newACL ACL, scope Scope, props FSProps, p
 	return p, nil
 }
 
+// walk plans every descendant of dir, level by level: the children of all
+// directories of one level are read with a single getfacl run (one exec per
+// tree depth instead of one per directory), which is what makes big trees
+// bearable. Steps are therefore in breadth-first order.
 func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		p.Errors = append(p.Errors, err)
-		return
+	type node struct {
+		dir string
+		acl ACL
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	var paths []string
-	for _, de := range entries {
-		full := filepath.Join(dir, de.Name())
-		if de.Type()&os.ModeSymlink != 0 {
-			p.Skipped = append(p.Skipped, full)
+	level := []node{{dir, dirACL}}
+	for len(level) > 0 {
+		var paths []string
+		var parents []ACL // parallel to paths
+		for _, n := range level {
+			entries, err := os.ReadDir(n.dir)
+			if err != nil {
+				p.Errors = append(p.Errors, err)
+				continue
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+			for _, de := range entries {
+				full := filepath.Join(n.dir, de.Name())
+				if de.Type()&os.ModeSymlink != 0 {
+					p.Skipped = append(p.Skipped, full)
+					continue
+				}
+				paths = append(paths, full)
+				parents = append(parents, n.acl)
+			}
+		}
+		if len(paths) == 0 {
+			return
+		}
+		infos, parents := p.loadLevel(paths, parents)
+		var next []node
+		for i, fi := range infos {
+			p.tick(fi.Path)
+			dirACL := parents[i]
+			var final ACL
+			switch scope {
+			case ScopePropagate:
+				inherited, _ := InheritEntries(dirACL, fi.IsDir, fi.Mode, p.Props)
+				_, explicit := SplitInherited(fi.ACL)
+				final = append(inherited, explicit...)
+			case ScopeReplace:
+				final = NewChildACL(dirACL, fi.IsDir, fi.Mode, p.Props)
+			}
+			if len(final) == 0 {
+				// cannot set an empty ACL; fall back to the trivial one
+				final = TrivialFromMode(fi.Mode)
+			}
+			p.Steps = append(p.Steps, Step{Path: fi.Path, IsDir: fi.IsDir, UID: fi.UID, GID: fi.GID, Old: fi.ACL, New: final, Edit: Diff(fi.ACL, final)})
+			if fi.IsDir {
+				next = append(next, node{fi.Path, final})
+			}
+		}
+		level = next
+	}
+}
+
+// loadLevel reads the ACLs of paths in batches; if a batch fails (getfacl
+// stops at the first unreadable path) its paths are retried one by one so a
+// single bad path only loses itself. The returned slices are parallel.
+func (p *Plan) loadLevel(paths []string, parents []ACL) ([]FileInfo, []ACL) {
+	const batch = 2000
+	var infos []FileInfo
+	var outParents []ACL
+	for i := 0; i < len(paths); i += batch {
+		j := min(i+batch, len(paths))
+		got, err := LoadMany(paths[i:j])
+		if err == nil {
+			infos = append(infos, got...)
+			outParents = append(outParents, parents[i:j]...)
 			continue
 		}
-		paths = append(paths, full)
-	}
-	infos, err := LoadMany(paths)
-	if err != nil {
-		p.Errors = append(p.Errors, fmt.Errorf("%s: %w", dir, err))
-		return
-	}
-	for _, fi := range infos {
-		p.tick(fi.Path)
-		var final ACL
-		switch scope {
-		case ScopePropagate:
-			inherited, _ := InheritEntries(dirACL, fi.IsDir, fi.Mode, p.Props)
-			_, explicit := SplitInherited(fi.ACL)
-			final = append(inherited, explicit...)
-		case ScopeReplace:
-			final = NewChildACL(dirACL, fi.IsDir, fi.Mode, p.Props)
-		}
-		if len(final) == 0 {
-			// cannot set an empty ACL; fall back to the trivial one
-			final = TrivialFromMode(fi.Mode)
-		}
-		p.Steps = append(p.Steps, Step{Path: fi.Path, IsDir: fi.IsDir, UID: fi.UID, GID: fi.GID, Old: fi.ACL, New: final, Edit: Diff(fi.ACL, final)})
-		if fi.IsDir {
-			p.walk(fi.Path, final, scope)
+		for k := i; k < j; k++ {
+			one, err := LoadMany(paths[k : k+1])
+			if err != nil {
+				p.Errors = append(p.Errors, err)
+				continue
+			}
+			infos = append(infos, one...)
+			outParents = append(outParents, parents[k])
 		}
 	}
+	return infos, outParents
 }
 
 func (p *Plan) tick(path string) {
