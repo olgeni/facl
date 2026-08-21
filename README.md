@@ -141,6 +141,22 @@ replacement is atomic per file and the preview shows exactly what will run.
 
 ## Tests
 
+```sh
+go test ./...                        # everything (unit + kernel-backed), a few seconds
+go test -v -run Integration ./acl    # only the kernel-backed tests, verbose
+go vet ./...
+```
+
+"Kernel-backed" means the test does not trust the model: it creates real
+files under `t.TempDir()`, drives the real `getfacl`/`setfacl`/`chmod(2)`/
+`access(2)`/`stat(2)` on them, and compares what the kernel did with what
+the `acl` package predicted (`TestIntegration*` in `acl/`). These tests skip
+themselves — they do not fail — when the temp dir is not on an NFSv4-ACL
+file system or `setfacl` is missing, so run with `-v` and look for `SKIP`
+if you want to be sure they ran; point `TMPDIR` at a ZFS dataset to run
+them against its `aclinherit`/`aclmode` settings (the expectations adapt).
+The `access(2)` comparison skips when running as root.
+
 * `acl` package: parsing round-trips/goldens, trivial-ACL-from-mode goldens,
   inheritance goldens for every aclinherit/aclmode combination and UFS, child
   ACL layout, diff scripts (incl. 2000 randomized apply checks), validation,
