@@ -49,7 +49,7 @@ go test ./...                     # unit tests + kernel-backed integration tests
   | Subfolders only | `di` |
   | Files only | `fi` |
 
-  "Only apply within this container" = `n` (no_propagate).
+  "Only apply within this container" = `n` (`no_propagate`).
 * **Basic permissions** map to the `setfacl` permission sets:
   Full control = `full_set`, Modify = `modify_set`, Read & execute =
   `read_set` + `x` + `s`, Read = `read_set` + `s`, Write = `write_set`.
@@ -62,7 +62,7 @@ bit, what the ACL *as currently edited* grants: entries are scanned top to
 bottom, inherit-only entries are skipped, and the first entry that matches the
 identity and mentions a bit decides (`allowed` / `denied`), otherwise the bit
 is `not granted` (NFSv4 implicit deny). The owner's kernel-implied bits
-(ZFS: read_acl, read_attributes, write_acl; UFS: also write_attributes) and the
+(ZFS: `read_acl`, `read_attributes`, `write_acl`; UFS: also `write_attributes`) and the
 superuser's privileges are shown as such. This mirrors `zfs_zaccess()` /
 `vaccess_acl_nfs4()`, and is checked against `access(2)` in the integration
 tests.
@@ -88,7 +88,7 @@ propagation — and every path is changed exactly once.
 
 What descendants inherit follows the file system's rules, not an idealised
 NFSv4: on ZFS the dataset's `aclinherit` (`restricted` — the default — strips
-write_acl/write_owner from inherited allow entries; `passthrough`,
+`write_acl`/`write_owner` from inherited allow entries; `passthrough`,
 `passthrough-x`, `noallow`, `discard`) and `aclmode` (`groupmask` trimming,
 `restricted`) properties are read with `zfs get` and shown in the header and in
 the apply preview; on UFS with `nfsv4acls` the generic kernel rules apply
@@ -96,7 +96,7 @@ the apply preview; on UFS with `nfsv4acls` the generic kernel rules apply
 bits are stripped and masked by the group mode). Freshly created children are
 modelled exactly like `zfs_acl_chmod()` lays them out: mode deny entries,
 then inherited entries, then the mode allow entries. The entry editor warns
-when an entry will not be inherited as written (e.g. write_acl under
+when an entry will not be inherited as written (e.g. `write_acl` under
 `restricted`).
 
 Each file is changed with a single `setfacl -x … -a … -` invocation (paths
