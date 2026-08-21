@@ -32,6 +32,7 @@ func principalForm(users, groups []acl.Principal, value *string) *huh.Form {
 	for _, g := range groups {
 		opts = append(opts, huh.NewOption(fmt.Sprintf("group:%-19s (gid %d)", g.Name, g.ID), "group:"+g.Name))
 	}
+	opts = frontload(opts, *value)
 	sel := huh.NewSelect[string]().
 		Title("Select a principal").
 		Description("Type to filter. owner@/group@/everyone@ are the NFSv4 special principals.").
@@ -108,6 +109,7 @@ func identityForm(users, groups []acl.Principal, value *string) *huh.Form {
 	for _, g := range groups {
 		opts = append(opts, huh.NewOption(fmt.Sprintf("group:%-19s (gid %d)", g.Name, g.ID), "group:"+g.Name))
 	}
+	opts = frontload(opts, *value)
 	sel := huh.NewSelect[string]().
 		Title("Effective access for…").
 		Description("Type to filter. A user is evaluated with all of its groups; a group as a member of that group only.").
@@ -130,4 +132,21 @@ func manualIdentityForm(value *string) *huh.Form {
 			return err
 		})
 	return newForm(in)
+}
+
+// frontload moves the option whose value is cur to the top of the list.
+// huh's Select keeps the cursor *index* while filtering (it only clamps it
+// to the number of matches), so a cursor that starts at index 2 lands on the
+// second match rather than the first, scrolling the first one out of view.
+// Starting at index 0 makes filtering always land on the first match.
+func frontload(opts []huh.Option[string], cur string) []huh.Option[string] {
+	for i, o := range opts {
+		if i > 0 && o.Value == cur {
+			out := make([]huh.Option[string], 0, len(opts))
+			out = append(out, o)
+			out = append(out, opts[:i]...)
+			return append(out, opts[i+1:]...)
+		}
+	}
+	return opts
 }

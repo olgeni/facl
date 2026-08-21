@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os/user"
 	"reflect"
 	"strings"
 	"testing"
@@ -548,5 +549,44 @@ func TestMultipleTargets(t *testing.T) {
 	press(m1, "f")
 	if m1.scr != scrMain {
 		t.Fatal("f on a single target changed screen")
+	}
+}
+
+// huh keeps the cursor index while filtering; with "everyone@" initially
+// highlighted (index 2), typing a name matching both a user and a group
+// used to land on the group (index 1) with the user scrolled out of view.
+func TestPickerFilterLandsOnFirstMatch(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	name := me.Username // a real user, so the identity picker can resolve it
+	m := testModel(t, true, "everyone@:r::allow,"+trivialDir)
+	m.Update(principalsMsg{
+		users:  []acl.Principal{{Tag: acl.TagUser, Name: "aaa", ID: 1000}, {Tag: acl.TagUser, Name: name, ID: 1001}},
+		groups: []acl.Principal{{Tag: acl.TagGroup, Name: name, ID: 1001}, {Tag: acl.TagGroup, Name: "wheel", ID: 0}},
+	})
+	press(m, "a") // new entry: picker starts on everyone@
+	for _, r := range name {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrEditor {
+		t.Fatalf("scr = %v", m.scr)
+	}
+	if got := m.editor.entry.Principal(); got != "user:"+name {
+		t.Fatalf("picked %q, want user:%s (first match)", got, name)
+	}
+	// same for the effective-access picker after a previous pick
+	press(m, "esc")
+	m.effID = acl.Identity{Label: "group:wheel", UID: -1, GIDs: []int{0}}
+	m.formVals.str = ""
+	press(m, "E")
+	for _, r := range name {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrEffective || m.effID.Label != "user:"+name {
+		t.Fatalf("effective picker: scr=%v id=%+v", m.scr, m.effID)
 	}
 }
