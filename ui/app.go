@@ -108,7 +108,7 @@ type Model struct {
 	editIndex    int // index being edited, or -1 when adding
 	editInsertAt int
 
-	form     *huh.Form
+	form     *form
 	onForm   func(m *Model) tea.Cmd
 	onAbort  func(m *Model)
 	formVals struct {
@@ -240,8 +240,9 @@ func (m *Model) clampCursor() {
 }
 
 // openForm switches to a huh form; done runs on completion, abort on esc.
-func (m *Model) openForm(f *huh.Form, done func(m *Model) tea.Cmd, abort func(m *Model)) tea.Cmd {
-	m.form = f.WithWidth(min(m.width, 110))
+func (m *Model) openForm(f *form, done func(m *Model) tea.Cmd, abort func(m *Model)) tea.Cmd {
+	m.form = f
+	m.form.resize(min(m.width, 110))
 	m.onForm, m.onAbort = done, abort
 	m.prevScr, m.scr = m.scr, scrForm
 	return m.form.Init()
@@ -256,7 +257,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.editor.setSize(m.width, m.height)
 		}
 		if m.form != nil {
-			m.form = m.form.WithWidth(min(m.width, 110))
+			m.form.resize(min(m.width, 110))
 		}
 		m.clampCursor()
 		return m, nil
@@ -690,7 +691,7 @@ func (m *Model) askChmod() tea.Cmd {
 			m.scr = scrChmod
 		}
 	}
-	return m.openForm(chmodForm(cur, m.anyDir(), &m.formVals.str), func(m *Model) tea.Cmd {
+	return m.openForm(chmodForm(cur, m.info.Mode, m.anyDir(), &m.formVals.str), func(m *Model) tea.Cmd {
 		mode, err := acl.ParseMode(m.formVals.str, m.info.Mode, m.info.IsDir)
 		if err != nil {
 			m.scr = scrMain
@@ -1166,7 +1167,7 @@ func (m *Model) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 	fm, cmd := m.form.Update(msg)
 	if f, ok := fm.(*huh.Form); ok {
-		m.form = f
+		m.form.Form = f
 	}
 	switch m.form.State {
 	case huh.StateCompleted:

@@ -193,8 +193,18 @@ Print the ACL a
 .Xr chmod 2
 to
 .Ar mode
-(octal or symbolic) would leave behind under the file system's
+would leave behind under the file system's
 .Sy aclmode .
+.Ar mode
+is octal
+.Pq Li 750
+or symbolic as for
+.Xr chmod 1
+.Pq Li u+rwX,go-w , Li a=rx , Li g=u ,
+applied to each file's current mode;
+.Li X
+adds execute for directories and for files that already have an execute bit.
+Only the nine permission bits are handled.
 .It Fl audit
 For each directory, report descendants whose inherited entries are not what
 propagating the tree's current ACLs would give.

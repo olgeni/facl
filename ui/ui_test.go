@@ -637,6 +637,24 @@ func TestChmodPreview(t *testing.T) {
 		t.Fatalf("passthrough view:\n%s", m.View())
 	}
 	press(m, "esc")
+	// symbolic X: execute for a directory, applied to the current mode
+	press(m, "c")
+	for _, r := range "go=,u+rwX" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	if m.scr != scrChmod || m.chmodMode != 0700 {
+		t.Fatalf("u+rwX on dir 0755: scr=%v mode=%04o", m.scr, m.chmodMode)
+	}
+	press(m, "esc")
+	// on an 80-column console the wrapped description must not hide the input
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	press(m, "c")
+	if v := m.View(); !strings.Contains(v, "> 750") || !strings.Contains(v, "Current mode") {
+		t.Fatalf("chmod form at 80 cols lacks the input line or hint:\n%s", v)
+	}
+	press(m, "esc")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	// invalid mode is rejected by the form (stays in the form)
 	press(m, "c")
 	for _, r := range "u+q" {

@@ -2,24 +2,48 @@ package ui
 
 import (
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/olgeni/facl/acl"
 )
 
 const manualPrincipal = "\x00manual"
 
-func newForm(fields ...huh.Field) *huh.Form {
+// form is a one-group huh form that remembers its group so resize can fix
+// the group's height: huh sizes the group's viewport once, when the group is
+// built at huh's default width, so a description that wraps at the real
+// width would otherwise push the field below the bottom of the viewport.
+type form struct {
+	*huh.Form
+	group *huh.Group
+}
+
+func newForm(fields ...huh.Field) *form {
 	km := huh.NewDefaultKeyMap()
 	km.Quit = key.NewBinding(key.WithKeys("esc", "ctrl+c"), key.WithHelp("esc", "cancel"))
-	return huh.NewForm(huh.NewGroup(fields...)).WithTheme(huhTheme()).WithKeyMap(km).WithShowHelp(true)
+	g := huh.NewGroup(fields...)
+	return &form{Form: huh.NewForm(g).WithTheme(huhTheme()).WithKeyMap(km).WithShowHelp(true), group: g}
+}
+
+// resize sets the form width and recomputes the height for it.
+func (f *form) resize(width int) {
+	f.Form.WithWidth(width)
+	h := lipgloss.Height(f.group.Content())
+	for _, s := range []string{f.group.Header(), f.group.Footer()} {
+		if s != "" {
+			h += lipgloss.Height(s)
+		}
+	}
+	f.Form.WithHeight(h)
 }
 
 // principalForm builds the "Select a principal" picker.
-func principalForm(users, groups []acl.Principal, value *string) *huh.Form {
+func principalForm(users, groups []acl.Principal, value *string) *form {
 	opts := []huh.Option[string]{
 		huh.NewOption("owner@      — the file's owner", "owner@"),
 		huh.NewOption("group@      — the file's owning group", "group@"),
@@ -44,7 +68,7 @@ func principalForm(users, groups []acl.Principal, value *string) *huh.Form {
 }
 
 // manualPrincipalForm asks for a principal spec and validates it.
-func manualPrincipalForm(value *string) *huh.Form {
+func manualPrincipalForm(value *string) *form {
 	in := huh.NewInput().
 		Title("Principal").
 		Description("owner@, group@, everyone@, user:NAME, u:NAME, group:NAME, g:NAME, user:UID or group:GID").
@@ -58,7 +82,7 @@ func manualPrincipalForm(value *string) *huh.Form {
 }
 
 // scopeForm asks how far a change to a directory should reach.
-func scopeForm(path string, value *int) *huh.Form {
+func scopeForm(path string, value *int) *form {
 	sel := huh.NewSelect[int]().
 		Title("Apply changes to "+path).
 		Description("How far should the new ACL reach?").
@@ -74,13 +98,13 @@ func scopeForm(path string, value *int) *huh.Form {
 }
 
 // confirmForm is a yes/no question.
-func confirmForm(title, desc string, value *bool) *huh.Form {
+func confirmForm(title, desc string, value *bool) *form {
 	c := huh.NewConfirm().Title(title).Description(desc).Affirmative("Yes").Negative("No").Value(value)
 	return newForm(c)
 }
 
 // inheritanceForm offers the Windows "Disable inheritance" choices.
-func inheritanceForm(n int, value *int) *huh.Form {
+func inheritanceForm(n int, value *int) *form {
 	sel := huh.NewSelect[int]().
 		Title("Inheritance").
 		Description(fmt.Sprintf("%d inherited entries (I flag) in this ACL.", n)).
@@ -99,7 +123,7 @@ func principalFromChoice(s string) (acl.Entry, error) {
 }
 
 // identityForm picks the user or group whose effective access to show.
-func identityForm(users, groups []acl.Principal, value *string) *huh.Form {
+func identityForm(users, groups []acl.Principal, value *string) *form {
 	opts := []huh.Option[string]{
 		huh.NewOption("» Type a user or group manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
 	}
@@ -121,7 +145,7 @@ func identityForm(users, groups []acl.Principal, value *string) *huh.Form {
 }
 
 // manualIdentityForm asks for a user/group spec and validates it.
-func manualIdentityForm(value *string) *huh.Form {
+func manualIdentityForm(value *string) *form {
 	in := huh.NewInput().
 		Title("User or group").
 		Description("user:NAME, group:NAME, user:UID, group:GID (or just a user name)").
@@ -152,14 +176,14 @@ func frontload(opts []huh.Option[string], cur string) []huh.Option[string] {
 }
 
 // chmodForm asks for a mode (octal or symbolic) to preview.
-func chmodForm(cur string, isDir bool, value *string) *huh.Form {
+func chmodForm(cur string, mode fs.FileMode, isDir bool, value *string) *form {
 	in := huh.NewInput().
 		Title("Preview chmod").
-		Description("Mode as for chmod(1): octal (750) or symbolic (u+w,go-rwx, a=rx). Current mode: " + cur).
+		Description("Octal (750) or chmod(1) symbolic (u+rwX, go-w, a=rx, g=u). Current mode: " + cur).
 		Placeholder("750").
 		Value(value).
 		Validate(func(s string) error {
-			_, err := acl.ParseMode(s, 0, isDir)
+			_, err := acl.ParseMode(s, mode, isDir)
 			return err
 		})
 	return newForm(in)
@@ -168,7 +192,7 @@ func chmodForm(cur string, isDir bool, value *string) *huh.Form {
 const keepValue = "\x00keep"
 
 // ownerForm picks a new owner ("keep" leaves it unchanged).
-func ownerForm(users []acl.Principal, cur string, value *string) *huh.Form {
+func ownerForm(users []acl.Principal, cur string, value *string) *form {
 	opts := []huh.Option[string]{
 		huh.NewOption("(keep current owner: "+cur+")", keepValue),
 		huh.NewOption("» Type a user manually (NAME or UID)…", manualPrincipal),
@@ -187,7 +211,7 @@ func ownerForm(users []acl.Principal, cur string, value *string) *huh.Form {
 }
 
 // groupForm picks a new group ("keep" leaves it unchanged).
-func groupForm(groups []acl.Principal, cur string, value *string) *huh.Form {
+func groupForm(groups []acl.Principal, cur string, value *string) *form {
 	opts := []huh.Option[string]{
 		huh.NewOption("(keep current group: "+cur+")", keepValue),
 		huh.NewOption("» Type a group manually (NAME or GID)…", manualPrincipal),
@@ -206,7 +230,7 @@ func groupForm(groups []acl.Principal, cur string, value *string) *huh.Form {
 }
 
 // manualNameForm asks for a user or group name/id and validates it.
-func manualNameForm(what string, lookup func(string) (int, error), value *string) *huh.Form {
+func manualNameForm(what string, lookup func(string) (int, error), value *string) *form {
 	in := huh.NewInput().
 		Title(what).
 		Placeholder("name or numeric id").
@@ -219,7 +243,7 @@ func manualNameForm(what string, lookup func(string) (int, error), value *string
 }
 
 // templateNameForm asks for a template name.
-func templateNameForm(value *string) *huh.Form {
+func templateNameForm(value *string) *form {
 	in := huh.NewInput().
 		Title("Save ACL as template").
 		Description("Letters, digits, . _ - (stored in the facl state dir, usable with setfacl -M).").
@@ -233,7 +257,7 @@ func templateNameForm(value *string) *huh.Form {
 }
 
 // templatePickerForm lists saved templates (incl. the yank register).
-func templatePickerForm(ts []*acl.Template, value *string) *huh.Form {
+func templatePickerForm(ts []*acl.Template, value *string) *form {
 	var opts []huh.Option[string]
 	for _, t := range ts {
 		desc := fmt.Sprintf("%d entries", len(t.Entries))

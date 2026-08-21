@@ -91,9 +91,9 @@ mode (every `user:`/`group:` entry is lost); `groupmask` keeps them but limits
 allow entries to the group bits of the new mode; `passthrough` keeps them and
 only regenerates `owner@`/`group@`/`everyone@`; `restricted` makes `chmod`
 fail with EPERM on non-trivial ACLs. UFS behaves like `discard`. facl warns in
-the header when that applies, `c` previews the result for a given mode (octal
-or symbolic) and can take it as the current edit, and the apply preview shows
-the mode ZFS will derive from the new ACL (`zfs_mode_compute`: ZFS recomputes
+the header when that applies, `c` previews the result for a given mode (octal or
+`chmod(1)` symbolic: `u+rwX`, `go-w`, `a=rx`, `g=u`) and can take it as the
+current edit, and the apply preview shows the mode ZFS will derive from the new ACL (`zfs_mode_compute`: ZFS recomputes
 the mode bits from the ACL on every `setfacl`). `Chmod`/`ModeFromACL` are
 checked against real `chmod(2)`/`stat(2)` in the integration tests.
 
@@ -192,7 +192,7 @@ facl -n path...                         # print ACLs and file-system properties
 facl -n -set ACL [-scope S] path...     # dry run: print the setfacl commands, change nothing
 facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless -y)
 facl -effective user:bob path...        # effective access table
-facl -chmod 750 path...                 # what chmod would leave behind
+facl -chmod 750 path...                 # what chmod would leave behind (or u+rwX, go-w, …)
 facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
 facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
 facl -templates                         # list templates
