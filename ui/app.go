@@ -87,6 +87,9 @@ type Model struct {
 	chmodACL  acl.ACL // result of the last chmod preview
 	chmodMode os.FileMode
 
+	newUID, newGID int  // pending ownership change (-1 = keep)
+	chownRecursive bool // ...also for all descendants
+
 	plan     *acl.Plan
 	scope    acl.Scope
 	vp       viewport.Model
@@ -101,7 +104,7 @@ func New(paths ...string) *Model {
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}
-	return &Model{path: paths[0], paths: paths, width: 80, height: 24, editIndex: -1}
+	return &Model{path: paths[0], paths: paths, width: 80, height: 24, editIndex: -1, newUID: -1, newGID: -1}
 }
 
 // label names the selection: the primary path, plus "(+N more)".
@@ -153,7 +156,10 @@ func loadPrincipals() tea.Cmd {
 	return func() tea.Msg { return principalsMsg{acl.Users(), acl.Groups()} }
 }
 
-func (m *Model) modified() bool { return m.info != nil && !m.cur.Equal(m.info.ACL) }
+func (m *Model) modified() bool { return m.aclModified() || m.ownerModified() }
+
+func (m *Model) aclModified() bool   { return m.info != nil && !m.cur.Equal(m.info.ACL) }
+func (m *Model) ownerModified() bool { return m.newUID >= 0 || m.newGID >= 0 }
 
 func (m *Model) push() {
 	m.history = append(m.history, m.cur.Clone())
@@ -226,6 +232,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.props = msg.props
 		m.cur = m.info.ACL.Clone()
 		m.history = nil
+		m.newUID, m.newGID, m.chownRecursive = -1, -1, false
 		m.clampCursor()
 		m.scr = scrMain
 		return m, nil
@@ -246,9 +253,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case appliedMsg:
 		m.result = nil
 		if len(msg.errs) == 0 {
-			m.result = append(m.result, styleOK.Render(fmt.Sprintf("✓ ACL applied to %d file(s).", msg.files)))
+			m.result = append(m.result, styleOK.Render(fmt.Sprintf("✓ %d change(s) applied.", msg.files)))
 		} else {
-			m.result = append(m.result, styleErr.Render(fmt.Sprintf("%d error(s) while applying (%d file(s) attempted):", len(msg.errs), msg.files)))
+			m.result = append(m.result, styleErr.Render(fmt.Sprintf("%d error(s) while applying (%d change(s) attempted):", len(msg.errs), msg.files)))
 			for _, e := range msg.errs {
 				m.result = append(m.result, "  "+e.Error())
 			}
@@ -341,6 +348,114 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// pickOwner runs the owner → group → (recursive?) questions.
+func (m *Model) pickOwner() tea.Cmd {
+	m.formVals.str = keepValue
+	return m.openForm(ownerForm(m.users, m.info.Owner, &m.formVals.str), func(m *Model) tea.Cmd {
+		if m.formVals.str == manualPrincipal {
+			m.formVals.str = ""
+			return m.openForm(manualNameForm("Owner (user name or uid)", acl.LookupUID, &m.formVals.str), func(m *Model) tea.Cmd {
+				return m.ownerChosen(m.formVals.str)
+			}, func(m *Model) { m.scr = scrMain })
+		}
+		if m.formVals.str == keepValue {
+			return m.ownerChosen("")
+		}
+		return m.ownerChosen(m.formVals.str)
+	}, func(m *Model) { m.scr = scrMain })
+}
+
+func (m *Model) ownerChosen(name string) tea.Cmd {
+	uid := -1
+	if name != "" {
+		id, err := acl.LookupUID(name)
+		if err != nil {
+			m.scr = scrMain
+			m.setError(err.Error())
+			return nil
+		}
+		uid = id
+	}
+	m.formVals.str = keepValue
+	return m.openForm(groupForm(m.groups, m.info.Group, &m.formVals.str), func(m *Model) tea.Cmd {
+		if m.formVals.str == manualPrincipal {
+			m.formVals.str = ""
+			return m.openForm(manualNameForm("Group (name or gid)", acl.LookupGID, &m.formVals.str), func(m *Model) tea.Cmd {
+				return m.groupChosen(uid, m.formVals.str)
+			}, func(m *Model) { m.scr = scrMain })
+		}
+		if m.formVals.str == keepValue {
+			return m.groupChosen(uid, "")
+		}
+		return m.groupChosen(uid, m.formVals.str)
+	}, func(m *Model) { m.scr = scrMain })
+}
+
+func (m *Model) groupChosen(uid int, name string) tea.Cmd {
+	gid := -1
+	if name != "" {
+		id, err := acl.LookupGID(name)
+		if err != nil {
+			m.scr = scrMain
+			m.setError(err.Error())
+			return nil
+		}
+		gid = id
+	}
+	// same as now → no change
+	if uid == m.info.UID {
+		uid = -1
+	}
+	if gid == m.info.GID {
+		gid = -1
+	}
+	m.newUID, m.newGID, m.chownRecursive = uid, gid, false
+	m.scr = scrMain
+	if uid < 0 && gid < 0 {
+		m.setStatus("Ownership unchanged")
+		return nil
+	}
+	if !m.anyDir() {
+		m.setStatus("Ownership change pending — press A to apply")
+		return nil
+	}
+	m.formVals.yes = false
+	return m.openForm(confirmForm("Replace owner on subcontainers and objects?",
+		"Also change the ownership of everything below (symlinks are not followed).", &m.formVals.yes), func(m *Model) tea.Cmd {
+		m.chownRecursive = m.formVals.yes
+		m.scr = scrMain
+		m.setStatus("Ownership change pending — press A to apply")
+		return nil
+	}, func(m *Model) {
+		m.scr = scrMain
+		m.setStatus("Ownership change pending (this object only) — press A to apply")
+	})
+}
+
+// ownerLabel renders "name" or "name → new" for the header.
+func (m *Model) ownerLabel() (owner, group string) {
+	owner, group = styleValue.Render(m.info.Owner), styleValue.Render(m.info.Group)
+	if m.newUID >= 0 {
+		owner += styleWarn.Render(" → " + principalName(acl.TagUser, m.newUID))
+	}
+	if m.newGID >= 0 {
+		group += styleWarn.Render(" → " + principalName(acl.TagGroup, m.newGID))
+	}
+	if m.ownerModified() && m.chownRecursive {
+		group += styleWarn.Render(" (and all descendants)")
+	}
+	return
+}
+
+func principalName(tag acl.Tag, id int) string {
+	e := acl.Entry{Tag: tag, ID: id}
+	acl.Resolve(&e)
+	if e.Name != "" {
+		return e.Name
+	}
+	return fmt.Sprint(id)
 }
 
 // askChmod opens the mode prompt for the chmod preview.
@@ -587,6 +702,8 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pickIdentity()
 	case "c":
 		return m, m.askChmod()
+	case "o":
+		return m, m.pickOwner()
 	case "f":
 		if len(m.targets) > 1 {
 			m.vp.SetContent(m.filesText())
@@ -784,7 +901,7 @@ func (m *Model) startApply() tea.Cmd {
 		m.setError(err.Error())
 		return nil
 	}
-	if !m.anyDir() {
+	if !m.anyDir() || !m.aclModified() {
 		m.scope = acl.ScopeThisOnly
 		return m.buildPlan()
 	}
@@ -799,9 +916,21 @@ func (m *Model) buildPlan() tea.Cmd {
 	m.scr = scrBusy
 	m.busyMsg = "Computing changes…"
 	targets, cur, scope, props := append([]*acl.FileInfo{}, m.targets...), m.cur.Clone(), m.scope, m.props
+	uid, gid, rec, aclChanged := m.newUID, m.newGID, m.chownRecursive, m.aclModified()
 	return func() tea.Msg {
-		p, err := acl.BuildPlanMulti(targets, cur, scope, props)
-		return planBuiltMsg{p, err}
+		var p *acl.Plan
+		if aclChanged {
+			var err error
+			if p, err = acl.BuildPlanMulti(targets, cur, scope, props); err != nil {
+				return planBuiltMsg{nil, err}
+			}
+		} else {
+			p = &acl.Plan{Props: props}
+		}
+		for _, t := range targets {
+			p.AddChown(t, uid, gid, rec)
+		}
+		return planBuiltMsg{p, nil}
 	}
 }
 
@@ -813,16 +942,17 @@ func (m *Model) updatePlan(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "enter", "y":
 			plan := m.plan
-			if len(plan.Changed()) == 0 {
+			if plan.Empty() {
 				m.scr = scrMain
 				m.setStatus("Nothing to do")
 				return m, nil
 			}
+			n := len(plan.Changed()) + len(plan.Chowns)
 			m.scr = scrBusy
-			m.busyMsg = fmt.Sprintf("Applying to %d file(s)…", len(plan.Changed()))
+			m.busyMsg = fmt.Sprintf("Applying %d change(s)…", n)
 			return m, func() tea.Msg {
 				errs := plan.Execute(nil)
-				return appliedMsg{errs, len(plan.Changed())}
+				return appliedMsg{errs, n}
 			}
 		}
 	}
@@ -876,7 +1006,19 @@ func (m *Model) planText() string {
 		}
 		b.WriteString("\n")
 	}
-	if len(changed) == 0 {
+	if len(p.Chowns) > 0 {
+		fmt.Fprintf(&b, "%s %d path(s)\n", styleHeader.Render("Ownership:"), len(p.Chowns))
+		limit := 8
+		for j, c := range p.Chowns {
+			if j == limit {
+				fmt.Fprintf(&b, "      %s\n", styleMuted.Render(fmt.Sprintf("… and %d more", len(p.Chowns)-limit)))
+				break
+			}
+			fmt.Fprintf(&b, "      %s\n", c.String())
+		}
+		b.WriteString(styleMuted.Render("      (applied after the ACL changes; changing the owner to another user requires root)") + "\n\n")
+	}
+	if p.Empty() {
 		b.WriteString(styleMuted.Render("Nothing to do.") + "\n")
 	}
 	return b.String()
@@ -940,8 +1082,9 @@ func (m *Model) mainView() string {
 	info := fmt.Sprintf("   (%s, %s %04o)", kind, modeStr, m.info.Mode.Perm())
 	b.WriteString(styleLabel.Render(" Name:  ") + styleValue.Render(fitLeft(m.path, m.width-8-len(info))) +
 		styleMuted.Render(info) + "\n")
-	b.WriteString(styleLabel.Render(" Owner: ") + styleValue.Render(m.info.Owner) +
-		styleLabel.Render("   Group: ") + styleValue.Render(m.info.Group) +
+	ownerStr, groupStr := m.ownerLabel()
+	b.WriteString(styleLabel.Render(" Owner: ") + ownerStr +
+		styleLabel.Render("   Group: ") + groupStr +
 		styleMuted.Render("   "+m.props.String()) + "\n")
 	var extra []string
 	if len(m.targets) > 1 {
@@ -1059,7 +1202,7 @@ func (m *Model) mainView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(" " + helpLine("↑↓", "select", "enter", "edit", "a", "add", "d", "remove", "K/J", "reorder", "u", "undo", "b", "trivial", "i", "inheritance") + "\n")
-	second := []string{"A", "apply", "E", "effective access", "c", "chmod preview"}
+	second := []string{"A", "apply", "o", "owner", "E", "effective access", "c", "chmod preview"}
 	if len(m.targets) > 1 {
 		second = append(second, "f", "selection")
 	}

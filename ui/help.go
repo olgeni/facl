@@ -16,6 +16,8 @@ Main screen
   A / ctrl+s     apply (choose scope, preview the setfacl commands, confirm)
   E              effective access: what a given user or group can do here
                  (evaluated against the ACL as currently edited)
+  o              change owner and/or group (Windows "Owner: Change"); on a
+                 directory you are asked whether to also change all descendants
   c              chmod preview: what chmod(2) to a given mode would leave of
                  the ACL on this file system (aclmode) — enter takes it as edit
   f              with several paths on the command line: list the selected

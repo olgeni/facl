@@ -16,7 +16,7 @@ const version = "1.0.0"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
+		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n       facl [-n] -chown USER[:GROUP] [-R] path ... (change ownership)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -27,6 +27,8 @@ func main() {
 	flag.BoolVar(&o.yes, "y", false, "with -set: apply without asking")
 	flag.StringVar(&o.effective, "effective", "", "non-interactive: print the effective access of user:NAME or group:NAME")
 	flag.StringVar(&o.chmod, "chmod", "", "non-interactive: print the ACL a chmod to MODE would leave behind")
+	flag.StringVar(&o.chown, "chown", "", "non-interactive: change ownership (USER, :GROUP or USER:GROUP), alone or with -set")
+	flag.BoolVar(&o.recursive, "R", false, "with -chown: also change the ownership of all descendants")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("facl", version)

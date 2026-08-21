@@ -54,10 +54,31 @@ func (s Step) Args() []string { return s.Edit.Args() }
 
 // Plan is the full set of per-path changes for an apply operation.
 type Plan struct {
-	Props   FSProps // inheritance semantics used for descendants
-	Steps   []Step
-	Skipped []string // symlinks etc. that were not touched
-	Errors  []error  // non-fatal problems encountered while reading
+	Props   FSProps     // inheritance semantics used for descendants
+	Steps   []Step      // ACL changes
+	Chowns  []ChownStep // ownership changes, applied after the ACL changes
+	Skipped []string    // symlinks etc. that were not touched
+	Errors  []error     // non-fatal problems encountered while reading
+}
+
+// Empty reports whether the plan changes nothing at all.
+func (p *Plan) Empty() bool { return len(p.Changed()) == 0 && len(p.Chowns) == 0 }
+
+// AddChown adds ownership changes for root (and its descendants when
+// recursive) to the plan.
+func (p *Plan) AddChown(root *FileInfo, uid, gid int, recursive bool) {
+	steps, skipped, errs := BuildChown(root, uid, gid, recursive)
+	p.Chowns = append(p.Chowns, steps...)
+	for _, s := range skipped {
+		dup := false
+		for _, x := range p.Skipped {
+			dup = dup || x == s
+		}
+		if !dup {
+			p.Skipped = append(p.Skipped, s)
+		}
+	}
+	p.Errors = append(p.Errors, errs...)
 }
 
 // Changed returns the steps that actually modify something.
@@ -154,11 +175,13 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 	}
 }
 
-// Execute applies the plan, one setfacl run per group. progress (optional)
-// is called after each group with the number of files done so far.
+// Execute applies the plan: one setfacl run per group, then the ownership
+// changes (ACLs first, so that write_acl is not given away before it is
+// needed). progress (optional) is called after each group with the number
+// of files done so far.
 func (p *Plan) Execute(progress func(done, total int)) []error {
 	groups := p.Groups()
-	total := 0
+	total := len(p.Chowns)
 	for _, g := range groups {
 		total += len(g.Files)
 	}
@@ -171,6 +194,12 @@ func (p *Plan) Execute(progress func(done, total int)) []error {
 		done += len(g.Files)
 		if progress != nil {
 			progress(done, total)
+		}
+	}
+	if len(p.Chowns) > 0 {
+		errs = append(errs, ExecuteChown(p.Chowns)...)
+		if progress != nil {
+			progress(total, total)
 		}
 	}
 	return errs

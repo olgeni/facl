@@ -30,6 +30,7 @@ go test ./...                     # unit tests + kernel-backed integration tests
 | `b` | reset to the trivial ACL implied by the mode (`setfacl -b`) |
 | `i` | inheritance: convert inherited (`I`) entries to explicit ones, or drop them |
 | `A` / `ctrl+s` | apply: choose scope → preview `setfacl` commands → confirm |
+| `o` | change owner / group (optionally for all descendants); applied after the ACL changes |
 | `E` | effective access: what a user or group can do here (see below) |
 | `f` | with several paths: list the selection and which ACLs differ |
 | `c` | chmod preview: what `chmod` to a mode would leave of the ACL (`enter` takes it as the edit) |
@@ -98,11 +99,23 @@ facl -n -set ACL [-scope S] path...     # dry run: print the setfacl commands, c
 facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless -y)
 facl -effective user:bob path...        # effective access table
 facl -chmod 750 path...                 # what chmod would leave behind
+facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
 ```
 
 `ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
 `-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
 shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
+
+## Ownership
+
+`o` changes the owner and/or group like the Windows dialog's "Owner: Change"
+(with "Replace owner on subcontainers and objects" for directories). The
+changes are planned like everything else, shown in the apply preview as
+`chown -h` lines and executed with `lchown(2)` **after** the ACL changes, so
+`write_acl` is never given away before `setfacl` has run. Changing the owner
+to another user needs root; without it you can still switch the group to one
+of your own groups. On ZFS the `owner@`/`group@` entries follow the new
+owner automatically; explicit `user:`/`group:` entries are left alone.
 
 ## Audit and alarm entries
 

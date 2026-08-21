@@ -18,10 +18,32 @@ type cliOptions struct {
 	yes       bool
 	effective string
 	chmod     string
+	chown     string // USER, :GROUP or USER:GROUP
+	recursive bool   // -R: chown descendants too
 }
 
 func (o cliOptions) nonInteractive() bool {
-	return o.set != "" || o.effective != "" || o.chmod != "" || o.dryRun
+	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun
+}
+
+// parseChown resolves "USER", ":GROUP" or "USER:GROUP" to ids (-1 = keep).
+func parseChown(spec string) (uid, gid int, err error) {
+	uid, gid = -1, -1
+	u, g, _ := strings.Cut(spec, ":")
+	if u != "" {
+		if uid, err = acl.LookupUID(u); err != nil {
+			return
+		}
+	}
+	if g != "" {
+		if gid, err = acl.LookupGID(g); err != nil {
+			return
+		}
+	}
+	if uid < 0 && gid < 0 {
+		err = fmt.Errorf("-chown %q: nothing to change", spec)
+	}
+	return
 }
 
 // runCLI executes the non-interactive modes; it returns an exit status.
@@ -67,34 +89,47 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			}
 		}
 		return 0
-	case o.set != "":
-		newACL, err := acl.ParseACL(o.set)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "facl:", err)
-			return 1
-		}
-		for i := range newACL {
-			acl.Resolve(&newACL[i])
-		}
+	case o.set != "" || o.chown != "":
 		scope, err := parseScope(o.scope)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "facl:", err)
 			return 1
 		}
-		plan, err := acl.BuildPlanMulti(targets, newACL, scope, props)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "facl:", err)
-			return 1
+		plan := &acl.Plan{Props: props}
+		if o.set != "" {
+			newACL, err := acl.ParseACL(o.set)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			for i := range newACL {
+				acl.Resolve(&newACL[i])
+			}
+			if plan, err = acl.BuildPlanMulti(targets, newACL, scope, props); err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+		}
+		if o.chown != "" {
+			uid, gid, err := parseChown(o.chown)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			for _, t := range targets {
+				plan.AddChown(t, uid, gid, o.recursive)
+			}
 		}
 		printPlan(out, plan, scope, props, targets[0])
-		if len(plan.Changed()) == 0 {
+		if plan.Empty() {
 			return 0
 		}
 		if o.dryRun {
 			return 0
 		}
+		n := len(plan.Changed()) + len(plan.Chowns)
 		if !o.yes {
-			fmt.Fprintf(out, "Apply to %d file(s)? [y/N] ", len(plan.Changed()))
+			fmt.Fprintf(out, "Apply %d change(s)? [y/N] ", n)
 			line, _ := bufio.NewReader(in).ReadString('\n')
 			if s := strings.ToLower(strings.TrimSpace(line)); s != "y" && s != "yes" {
 				fmt.Fprintln(out, "Not applied.")
@@ -107,7 +142,7 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			}
 			return 1
 		}
-		fmt.Fprintf(out, "Applied to %d file(s).\n", len(plan.Changed()))
+		fmt.Fprintf(out, "Applied %d change(s).\n", n)
 		return 0
 	default:
 		// -n without -set: show what facl sees (ACLs and properties)
@@ -161,6 +196,12 @@ func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, r
 		}
 		fmt.Fprintln(out, "EOF")
 	}
+	for _, c := range p.Chowns {
+		fmt.Fprintln(out, c.String())
+	}
+	if len(p.Chowns) > 0 {
+		fmt.Fprintln(out, "# (ownership changes run after the ACL changes; changing the owner to another user requires root)")
+	}
 	if len(changed) > 0 {
 		fmt.Fprintf(out, "# resulting ACL of %s:\n", changed[0].Path)
 		for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
@@ -169,7 +210,7 @@ func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, r
 		if props.ZFS && changed[0].Path == root.Path {
 			fmt.Fprintf(out, "# mode after apply (derived from the ACL by ZFS): %04o\n", acl.ModeFromACL(changed[0].New, root.UID, root.GID))
 		}
-	} else {
+	} else if len(p.Chowns) == 0 {
 		fmt.Fprintln(out, "# nothing to do")
 	}
 }

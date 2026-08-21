@@ -650,3 +650,61 @@ func TestChmodPreview(t *testing.T) {
 		t.Fatalf("esc from form should return to the last chmod screen, got %v", m.scr)
 	}
 }
+
+func TestChangeOwner(t *testing.T) {
+	m := testModel(t, true, "everyone@:r::allow,"+trivialDir)
+	m.info.UID, m.info.GID = 1001, 1001
+	m.Update(principalsMsg{users: []acl.Principal{{Tag: acl.TagUser, Name: "root", ID: 0}}, groups: []acl.Principal{{Tag: acl.TagGroup, Name: "wheel", ID: 0}}})
+	press(m, "o")
+	if m.scr != scrForm {
+		t.Fatalf("scr = %v, want owner form", m.scr)
+	}
+	press(m, "enter") // keep owner (first option)
+	if m.scr != scrForm {
+		t.Fatalf("scr = %v, want group form", m.scr)
+	}
+	for _, r := range "wheel" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	// directory: asked about descendants
+	if m.scr != scrForm {
+		t.Fatalf("scr = %v, want recursive confirm", m.scr)
+	}
+	press(m, "y")
+	if m.scr == scrForm {
+		press(m, "enter")
+	}
+	if m.scr != scrMain || m.newUID != -1 || m.newGID != 0 || !m.chownRecursive {
+		t.Fatalf("after pick: scr=%v uid=%d gid=%d rec=%v", m.scr, m.newUID, m.newGID, m.chownRecursive)
+	}
+	if !m.modified() || !strings.Contains(m.View(), "→ wheel") {
+		t.Fatalf("header should show the pending group change:\n%s", m.View())
+	}
+	// apply: ACL unchanged → no scope question, straight to the plan
+	cmd := press(m, "A")
+	if m.scr != scrBusy || cmd == nil {
+		t.Fatalf("scr = %v", m.scr)
+	}
+	m.Update(cmd())
+	if m.scr != scrPlan {
+		t.Fatalf("scr = %v, want plan", m.scr)
+	}
+	if len(m.plan.Chowns) < 1 || m.plan.Chowns[0].GID != 0 || m.plan.Chowns[0].UID != -1 || len(m.plan.Changed()) != 0 {
+		t.Fatalf("plan: chowns=%+v changed=%d", m.plan.Chowns, len(m.plan.Changed()))
+	}
+	if !strings.Contains(m.View(), "chown -h :0") {
+		t.Fatalf("plan view lacks chown line:\n%s", m.View())
+	}
+	// picking the current owner/group again is a no-op
+	m2 := testModel(t, false, "everyone@:r::allow")
+	m2.info.UID, m2.info.GID = 1001, 0
+	press(m2, "o", "enter")
+	for _, r := range "wheel" {
+		press(m2, string(r))
+	}
+	press(m2, "enter")
+	if m2.modified() || m2.scr != scrMain {
+		t.Fatalf("same group should not be a change: modified=%v scr=%v", m2.modified(), m2.scr)
+	}
+}

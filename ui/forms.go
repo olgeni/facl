@@ -164,3 +164,56 @@ func chmodForm(cur string, isDir bool, value *string) *huh.Form {
 		})
 	return newForm(in)
 }
+
+const keepValue = "\x00keep"
+
+// ownerForm picks a new owner ("keep" leaves it unchanged).
+func ownerForm(users []acl.Principal, cur string, value *string) *huh.Form {
+	opts := []huh.Option[string]{
+		huh.NewOption("(keep current owner: "+cur+")", keepValue),
+		huh.NewOption("» Type a user manually (NAME or UID)…", manualPrincipal),
+	}
+	for _, u := range users {
+		opts = append(opts, huh.NewOption(fmt.Sprintf("%-26s (uid %d)", u.Name, u.ID), u.Name))
+	}
+	sel := huh.NewSelect[string]().
+		Title("Change owner").
+		Description("Type to filter. Changing the owner to another user requires root.").
+		Options(frontload(opts, *value)...).
+		Filtering(true).
+		Height(14).
+		Value(value)
+	return newForm(sel)
+}
+
+// groupForm picks a new group ("keep" leaves it unchanged).
+func groupForm(groups []acl.Principal, cur string, value *string) *huh.Form {
+	opts := []huh.Option[string]{
+		huh.NewOption("(keep current group: "+cur+")", keepValue),
+		huh.NewOption("» Type a group manually (NAME or GID)…", manualPrincipal),
+	}
+	for _, g := range groups {
+		opts = append(opts, huh.NewOption(fmt.Sprintf("%-26s (gid %d)", g.Name, g.ID), g.Name))
+	}
+	sel := huh.NewSelect[string]().
+		Title("Change group").
+		Description("Type to filter. Without root you can only pick one of your own groups.").
+		Options(frontload(opts, *value)...).
+		Filtering(true).
+		Height(14).
+		Value(value)
+	return newForm(sel)
+}
+
+// manualNameForm asks for a user or group name/id and validates it.
+func manualNameForm(what string, lookup func(string) (int, error), value *string) *huh.Form {
+	in := huh.NewInput().
+		Title(what).
+		Placeholder("name or numeric id").
+		Value(value).
+		Validate(func(s string) error {
+			_, err := lookup(s)
+			return err
+		})
+	return newForm(in)
+}
