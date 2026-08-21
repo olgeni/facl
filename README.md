@@ -227,7 +227,9 @@ The `access(2)` comparison skips when running as root.
   current user agrees with `access(2)` for a set of allow/deny shapes;
   multi-target plans touch each path once with explicit targets winning;
   `ModeFromACL` matches `stat(2)` after `setfacl` and `Chmod` matches a real
-  `chmod(2)` under the dataset's `aclmode`.
+  `chmod(2)` under the dataset's `aclmode`; the drift audit finds exactly the
+  tampered descendants and its fix restores them; ownership plans do a real
+  recursive `chgrp`; saved templates apply with a real `setfacl -M`.
 * `ui` package: drives the bubbletea model with synthetic key presses
   (navigation, reorder, undo, editor, picker, apply flow, rendering at
   60–140 columns).
