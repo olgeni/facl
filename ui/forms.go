@@ -42,31 +42,6 @@ func (f *form) resize(width int) {
 	f.Form.WithHeight(h)
 }
 
-// principalForm builds the "Select a principal" picker.
-func principalForm(users, groups []acl.Principal, value *string) *form {
-	opts := []huh.Option[string]{
-		huh.NewOption("owner@      — the file's owner", "owner@"),
-		huh.NewOption("group@      — the file's owning group", "group@"),
-		huh.NewOption("everyone@   — everyone (including owner and group)", "everyone@"),
-		huh.NewOption("» Type a principal manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
-	}
-	for _, u := range users {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("user:%-20s (uid %d)", u.Name, u.ID), "user:"+u.Name))
-	}
-	for _, g := range groups {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("group:%-19s (gid %d)", g.Name, g.ID), "group:"+g.Name))
-	}
-	opts = frontload(opts, *value)
-	sel := huh.NewSelect[string]().
-		Title("Select a principal").
-		Description("Type to filter. owner@/group@/everyone@ are the NFSv4 special principals.").
-		Options(opts...).
-		Filtering(true).
-		Height(16).
-		Value(value)
-	return newForm(sel)
-}
-
 // manualPrincipalForm asks for a principal spec and validates it.
 func manualPrincipalForm(value *string) *form {
 	in := huh.NewInput().
@@ -122,28 +97,6 @@ func principalFromChoice(s string) (acl.Entry, error) {
 	return acl.ParsePrincipal(strings.TrimSpace(s))
 }
 
-// identityForm picks the user or group whose effective access to show.
-func identityForm(users, groups []acl.Principal, value *string) *form {
-	opts := []huh.Option[string]{
-		huh.NewOption("» Type a user or group manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal),
-	}
-	for _, u := range users {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("user:%-20s (uid %d)", u.Name, u.ID), "user:"+u.Name))
-	}
-	for _, g := range groups {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("group:%-19s (gid %d)", g.Name, g.ID), "group:"+g.Name))
-	}
-	opts = frontload(opts, *value)
-	sel := huh.NewSelect[string]().
-		Title("Effective access for…").
-		Description("Type to filter. A user is evaluated with all of its groups; a group as a member of that group only.").
-		Options(opts...).
-		Filtering(true).
-		Height(16).
-		Value(value)
-	return newForm(sel)
-}
-
 // manualIdentityForm asks for a user/group spec and validates it.
 func manualIdentityForm(value *string) *form {
 	in := huh.NewInput().
@@ -156,23 +109,6 @@ func manualIdentityForm(value *string) *form {
 			return err
 		})
 	return newForm(in)
-}
-
-// frontload moves the option whose value is cur to the top of the list.
-// huh's Select keeps the cursor *index* while filtering (it only clamps it
-// to the number of matches), so a cursor that starts at index 2 lands on the
-// second match rather than the first, scrolling the first one out of view.
-// Starting at index 0 makes filtering always land on the first match.
-func frontload(opts []huh.Option[string], cur string) []huh.Option[string] {
-	for i, o := range opts {
-		if i > 0 && o.Value == cur {
-			out := make([]huh.Option[string], 0, len(opts))
-			out = append(out, o)
-			out = append(out, opts[:i]...)
-			return append(out, opts[i+1:]...)
-		}
-	}
-	return opts
 }
 
 // chmodForm asks for a mode (octal or symbolic) to preview.
@@ -190,44 +126,6 @@ func chmodForm(cur string, mode fs.FileMode, isDir bool, value *string) *form {
 }
 
 const keepValue = "\x00keep"
-
-// ownerForm picks a new owner ("keep" leaves it unchanged).
-func ownerForm(users []acl.Principal, cur string, value *string) *form {
-	opts := []huh.Option[string]{
-		huh.NewOption("(keep current owner: "+cur+")", keepValue),
-		huh.NewOption("» Type a user manually (NAME or UID)…", manualPrincipal),
-	}
-	for _, u := range users {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("%-26s (uid %d)", u.Name, u.ID), u.Name))
-	}
-	sel := huh.NewSelect[string]().
-		Title("Change owner").
-		Description("Type to filter. Changing the owner to another user requires root.").
-		Options(frontload(opts, *value)...).
-		Filtering(true).
-		Height(14).
-		Value(value)
-	return newForm(sel)
-}
-
-// groupForm picks a new group ("keep" leaves it unchanged).
-func groupForm(groups []acl.Principal, cur string, value *string) *form {
-	opts := []huh.Option[string]{
-		huh.NewOption("(keep current group: "+cur+")", keepValue),
-		huh.NewOption("» Type a group manually (NAME or GID)…", manualPrincipal),
-	}
-	for _, g := range groups {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("%-26s (gid %d)", g.Name, g.ID), g.Name))
-	}
-	sel := huh.NewSelect[string]().
-		Title("Change group").
-		Description("Type to filter. Without root you can only pick one of your own groups.").
-		Options(frontload(opts, *value)...).
-		Filtering(true).
-		Height(14).
-		Value(value)
-	return newForm(sel)
-}
 
 // manualNameForm asks for a user or group name/id and validates it.
 func manualNameForm(what string, lookup func(string) (int, error), value *string) *form {
@@ -254,27 +152,4 @@ func templateNameForm(value *string) *form {
 			return err
 		})
 	return newForm(in)
-}
-
-// templatePickerForm lists saved templates (incl. the yank register).
-func templatePickerForm(ts []*acl.Template, value *string) *form {
-	var opts []huh.Option[string]
-	for _, t := range ts {
-		desc := fmt.Sprintf("%d entries", len(t.Entries))
-		if t.From != "" {
-			desc += ", from " + t.From
-		}
-		if !t.Saved.IsZero() {
-			desc += ", " + t.Saved.Format("2006-01-02 15:04")
-		}
-		opts = append(opts, huh.NewOption(fmt.Sprintf("%-16s %s", t.Name, desc), t.Name))
-	}
-	sel := huh.NewSelect[string]().
-		Title("Paste template").
-		Description("Type to filter. The ACL replaces the current edit (undo with u); files get it without inheritance flags.").
-		Options(frontload(opts, *value)...).
-		Filtering(true).
-		Height(14).
-		Value(value)
-	return newForm(sel)
 }

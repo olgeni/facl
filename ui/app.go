@@ -31,6 +31,7 @@ const (
 	scrChmod
 	scrAudit
 	scrKeys
+	scrPicker // filterable list (principal, identity, owner, group, template)
 )
 
 type (
@@ -108,6 +109,11 @@ type Model struct {
 	editor       *editor
 	editIndex    int // index being edited, or -1 when adding
 	editInsertAt int
+
+	// list picker (see picker.go)
+	pk      *picker
+	pkDone  func(m *Model, value string) tea.Cmd
+	pkAbort func(m *Model)
 
 	form     *form
 	onForm   func(m *Model) tea.Cmd
@@ -241,6 +247,38 @@ func (m *Model) clampCursor() {
 }
 
 // openForm switches to a huh form; done runs on completion, abort on esc.
+// openPicker shows a filterable list; done gets the chosen value.
+func (m *Model) openPicker(title, desc string, items []pickItem, initial string, done func(m *Model, value string) tea.Cmd, abort func(m *Model)) tea.Cmd {
+	m.pk = newPicker(title, desc, items, initial, m.width, m.height)
+	m.pkDone, m.pkAbort = done, abort
+	m.prevScr, m.scr = m.scr, scrPicker
+	return nil
+}
+
+func (m *Model) userItems(prefix bool) []pickItem {
+	var items []pickItem
+	for _, u := range m.users {
+		if prefix {
+			items = append(items, pickItem{fmt.Sprintf("user:%-20s (uid %d)", u.Name, u.ID), "user:" + u.Name})
+		} else {
+			items = append(items, pickItem{fmt.Sprintf("%-26s (uid %d)", u.Name, u.ID), u.Name})
+		}
+	}
+	return items
+}
+
+func (m *Model) groupItems(prefix bool) []pickItem {
+	var items []pickItem
+	for _, g := range m.groups {
+		if prefix {
+			items = append(items, pickItem{fmt.Sprintf("group:%-19s (gid %d)", g.Name, g.ID), "group:" + g.Name})
+		} else {
+			items = append(items, pickItem{fmt.Sprintf("%-26s (gid %d)", g.Name, g.ID), g.Name})
+		}
+	}
+	return items
+}
+
 func (m *Model) openForm(f *form, done func(m *Model) tea.Cmd, abort func(m *Model)) tea.Cmd {
 	m.form = f
 	m.form.resize(min(m.width, 110))
@@ -256,6 +294,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp.Width, m.vp.Height = m.width, max(3, m.height-8)
 		if m.editor != nil {
 			m.editor.setSize(m.width, m.height)
+		}
+		if m.pk != nil {
+			m.pk.setSize(m.width, m.height)
 		}
 		if m.form != nil {
 			m.form.resize(min(m.width, 110))
@@ -352,6 +393,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateEditor(msg)
 	case scrForm:
 		return m.updateForm(msg)
+	case scrPicker:
+		switch m.pk.Update(msg) {
+		case pickDone:
+			m.scr = m.prevScr
+			return m, m.pkDone(m, m.pk.Value())
+		case pickCancel:
+			m.scr = m.prevScr
+			if m.pkAbort != nil {
+				m.pkAbort(m)
+			}
+		}
+		return m, nil
 	case scrPlan:
 		return m.updatePlan(msg)
 	case scrResult:
@@ -575,18 +628,21 @@ func (m *Model) busy(msg string, work func(p *progress) tea.Msg) tea.Cmd {
 
 // pickOwner runs the owner → group → (recursive?) questions.
 func (m *Model) pickOwner() tea.Cmd {
-	m.formVals.str = keepValue
-	return m.openForm(ownerForm(m.users, m.info.Owner, &m.formVals.str), func(m *Model) tea.Cmd {
-		if m.formVals.str == manualPrincipal {
+	items := append([]pickItem{
+		{"(keep current owner: " + m.info.Owner + ")", keepValue},
+		{"» type a user manually (NAME or UID)…", manualPrincipal},
+	}, m.userItems(false)...)
+	return m.openPicker("Change owner", "Changing the owner to another user requires root.", items, keepValue, func(m *Model, v string) tea.Cmd {
+		if v == manualPrincipal {
 			m.formVals.str = ""
 			return m.openForm(manualNameForm("Owner (user name or uid)", acl.LookupUID, &m.formVals.str), func(m *Model) tea.Cmd {
 				return m.ownerChosen(m.formVals.str)
 			}, func(m *Model) { m.scr = scrMain })
 		}
-		if m.formVals.str == keepValue {
+		if v == keepValue {
 			return m.ownerChosen("")
 		}
-		return m.ownerChosen(m.formVals.str)
+		return m.ownerChosen(v)
 	}, func(m *Model) { m.scr = scrMain })
 }
 
@@ -601,18 +657,21 @@ func (m *Model) ownerChosen(name string) tea.Cmd {
 		}
 		uid = id
 	}
-	m.formVals.str = keepValue
-	return m.openForm(groupForm(m.groups, m.info.Group, &m.formVals.str), func(m *Model) tea.Cmd {
-		if m.formVals.str == manualPrincipal {
+	items := append([]pickItem{
+		{"(keep current group: " + m.info.Group + ")", keepValue},
+		{"» type a group manually (NAME or GID)…", manualPrincipal},
+	}, m.groupItems(false)...)
+	return m.openPicker("Change group", "Without root you can only pick one of your own groups.", items, keepValue, func(m *Model, v string) tea.Cmd {
+		if v == manualPrincipal {
 			m.formVals.str = ""
 			return m.openForm(manualNameForm("Group (name or gid)", acl.LookupGID, &m.formVals.str), func(m *Model) tea.Cmd {
 				return m.groupChosen(uid, m.formVals.str)
 			}, func(m *Model) { m.scr = scrMain })
 		}
-		if m.formVals.str == keepValue {
+		if v == keepValue {
 			return m.groupChosen(uid, "")
 		}
-		return m.groupChosen(uid, m.formVals.str)
+		return m.groupChosen(uid, v)
 	}, func(m *Model) { m.scr = scrMain })
 }
 
@@ -980,10 +1039,20 @@ func (m *Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus("No templates yet: y yanks the current ACL, Y saves it under a name")
 			return m, nil
 		}
-		m.formVals.str = ""
-		return m, m.openForm(templatePickerForm(ts, &m.formVals.str), func(m *Model) tea.Cmd {
+		var items []pickItem
+		for _, t := range ts {
+			desc := fmt.Sprintf("%d entries", len(t.Entries))
+			if t.From != "" {
+				desc += ", from " + t.From
+			}
+			if !t.Saved.IsZero() {
+				desc += ", " + t.Saved.Format("2006-01-02 15:04")
+			}
+			items = append(items, pickItem{fmt.Sprintf("%-16s %s", t.Name, desc), t.Name})
+		}
+		return m, m.openPicker("Paste template", "The ACL replaces the current edit (undo with u); files get it without inheritance flags.", items, "", func(m *Model, v string) tea.Cmd {
 			m.scr = scrMain
-			m.pasteTemplate(m.formVals.str)
+			m.pasteTemplate(v)
 			return nil
 		}, func(m *Model) { m.scr = scrMain })
 	case "f":
@@ -1009,15 +1078,18 @@ func (m *Model) pickIdentity() tea.Cmd {
 			m.scr = scrEffective
 		}
 	}
-	return m.openForm(identityForm(m.users, m.groups, &m.formVals.str), func(m *Model) tea.Cmd {
-		if m.formVals.str == manualPrincipal {
+	items := append([]pickItem{{"» type a user or group manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal}}, m.userItems(true)...)
+	items = append(items, m.groupItems(true)...)
+	return m.openPicker("Effective access for…", "A user is evaluated with all of its groups; a group as a member of that group only.", items, m.formVals.str, func(m *Model, v string) tea.Cmd {
+		if v == manualPrincipal {
 			m.formVals.str = ""
 			return m.openForm(manualIdentityForm(&m.formVals.str), func(m *Model) tea.Cmd {
 				m.showEffective(m.formVals.str)
 				return nil
 			}, back)
 		}
-		m.showEffective(m.formVals.str)
+		m.formVals.str = v
+		m.showEffective(v)
 		return nil
 	}, back)
 }
@@ -1102,14 +1174,22 @@ func (m *Model) pickPrincipal() tea.Cmd {
 	if !m.editor.entry.Tag.HasQualifier() {
 		m.formVals.str = m.editor.entry.Tag.String()
 	}
-	return m.openForm(principalForm(m.users, m.groups, &m.formVals.str), func(m *Model) tea.Cmd {
-		if m.formVals.str == manualPrincipal {
+	items := append([]pickItem{
+		{"owner@      — the file's owner", "owner@"},
+		{"group@      — the file's owning group", "group@"},
+		{"everyone@   — everyone (including owner and group)", "everyone@"},
+		{"» type a principal manually (user:NAME, group:NAME, user:UID, group:GID)…", manualPrincipal},
+	}, m.userItems(true)...)
+	items = append(items, m.groupItems(true)...)
+	return m.openPicker("Select a principal", "owner@/group@/everyone@ are the NFSv4 special principals.", items, m.formVals.str, func(m *Model, v string) tea.Cmd {
+		if v == manualPrincipal {
 			m.formVals.str = ""
 			return m.openForm(manualPrincipalForm(&m.formVals.str), func(m *Model) tea.Cmd {
 				m.applyPrincipalChoice()
 				return nil
 			}, (*Model).cancelPrincipalPick)
 		}
+		m.formVals.str = v
 		m.applyPrincipalChoice()
 		return nil
 	}, (*Model).cancelPrincipalPick)
@@ -1346,6 +1426,8 @@ func (m *Model) View() string {
 		return m.editor.View()
 	case scrForm:
 		return m.formView()
+	case scrPicker:
+		return m.pk.View()
 	case scrPlan:
 		return m.frame("Apply changes — preview", m.vp.View(),
 			helpLine("enter/y", "apply", "esc/n", "back", "↑↓", "scroll"))

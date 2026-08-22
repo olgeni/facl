@@ -9,7 +9,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 
 	"github.com/olgeni/facl/acl"
 )
@@ -258,8 +257,8 @@ func TestEditorFileHasNoInheritanceRows(t *testing.T) {
 func TestAddEntryViaPicker(t *testing.T) {
 	m := testModel(t, true, trivialDir)
 	press(m, "a")
-	if m.scr != scrForm || m.form == nil {
-		t.Fatalf("expected principal picker form, scr=%v", m.scr)
+	if m.scr != scrPicker || m.pk == nil {
+		t.Fatalf("expected principal picker, scr=%v", m.scr)
 	}
 	// the picker starts in filter mode: type to filter, enter selects
 	for _, r := range "user:root" {
@@ -406,10 +405,10 @@ func TestViewsRenderWithoutPanic(t *testing.T) {
 	if !strings.Contains(m.View(), "Permission Entry") || !strings.Contains(m.View(), "Delete subfolders and files") {
 		t.Error("editor view")
 	}
-	// form view
+	// picker view
 	press(m, "esc", "a")
-	if m.form.State != huh.StateNormal || !strings.Contains(m.View(), "principal") {
-		t.Error("form view")
+	if m.scr != scrPicker || !strings.Contains(m.View(), "principal") {
+		t.Error("picker view")
 	}
 }
 
@@ -453,8 +452,8 @@ func TestEffectiveAccessScreen(t *testing.T) {
 	m.info.UID, m.info.GID = 1001, 1001
 	// E opens the picker (starts in filter mode): type "root", enter selects user:root
 	press(m, "E")
-	if m.scr != scrForm {
-		t.Fatalf("scr = %v, want form", m.scr)
+	if m.scr != scrPicker {
+		t.Fatalf("scr = %v, want picker", m.scr)
 	}
 	press(m, "r", "o", "o", "t", "enter")
 	if m.scr != scrEffective {
@@ -553,9 +552,10 @@ func TestMultipleTargets(t *testing.T) {
 	}
 }
 
-// huh keeps the cursor index while filtering; with "everyone@" initially
-// highlighted (index 2), typing a name matching both a user and a group
-// used to land on the group (index 1) with the user scrolled out of view.
+// huh's Select kept the cursor index while filtering (it only clamped it),
+// so after scrolling, typing a name matching both a user and a group could
+// land on the group with the user scrolled out of view; the own picker
+// always lands on the first match.
 func TestPickerFilterLandsOnFirstMatch(t *testing.T) {
 	me, err := user.Current()
 	if err != nil {
@@ -567,7 +567,8 @@ func TestPickerFilterLandsOnFirstMatch(t *testing.T) {
 		users:  []acl.Principal{{Tag: acl.TagUser, Name: "aaa", ID: 1000}, {Tag: acl.TagUser, Name: name, ID: 1001}},
 		groups: []acl.Principal{{Tag: acl.TagGroup, Name: name, ID: 1001}, {Tag: acl.TagGroup, Name: "wheel", ID: 0}},
 	})
-	press(m, "a") // new entry: picker starts on everyone@
+	press(m, "a") // new entry: scroll down first, then filter
+	press(m, "down", "down", "down", "down", "down")
 	for _, r := range name {
 		press(m, string(r))
 	}
@@ -675,12 +676,12 @@ func TestChangeOwner(t *testing.T) {
 	m.info.UID, m.info.GID = 1001, 1001
 	m.Update(principalsMsg{users: []acl.Principal{{Tag: acl.TagUser, Name: "root", ID: 0}}, groups: []acl.Principal{{Tag: acl.TagGroup, Name: "wheel", ID: 0}}})
 	press(m, "o")
-	if m.scr != scrForm {
-		t.Fatalf("scr = %v, want owner form", m.scr)
+	if m.scr != scrPicker {
+		t.Fatalf("scr = %v, want owner picker", m.scr)
 	}
 	press(m, "enter") // keep owner (first option)
-	if m.scr != scrForm {
-		t.Fatalf("scr = %v, want group form", m.scr)
+	if m.scr != scrPicker {
+		t.Fatalf("scr = %v, want group picker", m.scr)
 	}
 	for _, r := range "wheel" {
 		press(m, string(r))
@@ -767,7 +768,7 @@ func TestYankPasteAndTemplates(t *testing.T) {
 	}
 	dst3 := testModel(t, true, trivialDir)
 	press(dst3, "P")
-	if dst3.scr != scrForm {
+	if dst3.scr != scrPicker {
 		t.Fatalf("scr = %v, want template picker", dst3.scr)
 	}
 	for _, r := range "web" {
