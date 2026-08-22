@@ -141,7 +141,7 @@ func (p FSProps) Describe() string {
 	switch p.Mode {
 	case ACLModeGroupmask:
 		if p.Inherit != InheritPassthrough && p.Inherit != InheritPassthroughX {
-			s += "; inherited allow entries are limited to the group bits of the creation mode (aclmode=groupmask)"
+			s += "; effective inherited allow entries are limited to the group bits of the creation mode (aclmode=groupmask)"
 		}
 	case ACLModeRestricted:
 		s += "; children that inherit anything get no mode entries (aclmode=restricted)"
@@ -207,9 +207,6 @@ func InheritEntries(parent ACL, childIsDir bool, childMode fs.FileMode, props FS
 		if props.Inherit == InheritRestricted && !e.Deny {
 			ne.Perms &^= WriteACL | WriteOwner
 		}
-		if trim && !e.Deny {
-			ne.Perms &= tv.group
-		}
 		switch {
 		case !childIsDir || n:
 			ne.Flags = Inherited
@@ -217,6 +214,11 @@ func InheritEntries(parent ACL, childIsDir bool, childMode fs.FileMode, props FS
 			ne.Flags = fl&^Inherited | InheritOnly | Inherited
 		default:
 			ne.Flags = fl&^(InheritOnly|Inherited) | Inherited
+		}
+		// zfs_acl_chmod(trim): only effective entries are limited,
+		// inherit-only ones are carried along untouched
+		if trim && !e.Deny && ne.Flags&InheritOnly == 0 {
+			ne.Perms &= tv.group
 		}
 		inherited = append(inherited, ne)
 	}

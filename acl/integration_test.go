@@ -94,6 +94,15 @@ func TestIntegrationInheritMatchesZFS(t *testing.T) {
 	if !props.ZFS {
 		t.Skip("not ZFS")
 	}
+	checkInheritMatchesKernel(t, root, props)
+}
+
+// checkInheritMatchesKernel creates parents with assorted inheritable ACLs
+// under root (a ZFS dataset with properties props), children with assorted
+// modes below them, and compares the kernel's result with NewChildACL /
+// InheritEntries.
+func checkInheritMatchesKernel(t *testing.T, root string, props FSProps) {
+	t.Helper()
 	parents := []string{
 		"user:root:rwxp:fd:allow,group:wheel:r-x:di:allow,everyone@:w:fi:deny",
 		"user:root:r:fdn:allow,user:0:w:dn:allow,group:0:x:fn:allow",
@@ -151,7 +160,13 @@ func TestIntegrationInheritMatchesZFS(t *testing.T) {
 					t.Errorf("parent %d (%s) child dir=%v inherited part:\n zfs  %s\n ours %s", i, pa, c.isDir, gotInh, wantInh)
 				}
 			}
-			os.Chmod(sub, 0755)
+			if err := os.Chmod(sub, 0755); err != nil {
+				// aclmode=restricted refuses chmod on a non-trivial
+				// ACL: give the owner access explicitly instead
+				if out, err := exec.Command(SetfaclCmd, "-a", "0", "owner@:full_set::allow", sub).CombinedOutput(); err != nil {
+					t.Fatalf("setfacl -a 0 %s: %v\n%s", sub, err, out)
+				}
+			}
 		}
 		// grandchild: inheritance chains through the subdir's own ACL
 		sub := filepath.Join(dir, "sub0")
@@ -601,6 +616,13 @@ func TestIntegrationChmodMatchesKernel(t *testing.T) {
 	dir := nfs4TempDir(t)
 	props := DetectProps(dir)
 	t.Logf("%s", props)
+	checkChmodMatchesKernel(t, dir, props)
+}
+
+// checkChmodMatchesKernel compares Chmod with chmod(2) on files and
+// directories created in dir (properties props).
+func checkChmodMatchesKernel(t *testing.T, dir string, props FSProps) {
+	t.Helper()
 	for _, isDir := range []bool{false, true} {
 		p := filepath.Join(dir, "x")
 		os.RemoveAll(p)

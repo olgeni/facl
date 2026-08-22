@@ -60,6 +60,8 @@ func TestInheritEntriesModes(t *testing.T) {
 			"user:root:rwxpCo:fdI:allow,group:wheel:rwxCo:fdI:deny,owner@:rwxpaARWcCos:fiI:allow", true},
 		{"groupmask + restricted trims allow entries to the group mode", zfs(InheritRestricted, ACLModeGroupmask), false, 0650,
 			"user:root:r-x:I:allow,group:wheel:rwxCo:I:deny,owner@:r-x---a-R-c--s:I:allow", true},
+		{"groupmask dir: effective entries trimmed, the inherit-only one (file-inherit only) kept whole", zfs(InheritRestricted, ACLModeGroupmask), true, 0750,
+			"user:root:r-x:fdI:allow,group:wheel:rwxCo:fdI:deny,owner@:rwxpaARWcs:fiI:allow", true},
 		{"groupmask + passthrough does not trim", zfs(InheritPassthrough, ACLModeGroupmask), false, 0650,
 			"user:root:rwxpCo:I:allow,group:wheel:rwxCo:I:deny,owner@:rwxpaARWcCos:I:allow", false},
 		{"aclmode=restricted: no mode entries when something is inherited", zfs(InheritRestricted, ACLModeRestricted), false, 0644,

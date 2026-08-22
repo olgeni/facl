@@ -254,6 +254,17 @@ if you want to be sure they ran; point `TMPDIR` at a ZFS dataset to run
 them against its `aclinherit`/`aclmode` settings (the expectations adapt).
 The `access(2)` comparison skips when running as root.
 
+`TestMatrixZFS` goes further and runs the inheritance and `chmod` comparisons
+on every `aclinherit` × `aclmode` combination (20 throwaway child datasets,
+created, mounted and destroyed by the test). It needs a dataset it may create
+children of, named in `FACL_TEST_POOL`; run it as root, or delegate with
+`zfs allow -u USER create,mount,destroy,aclinherit,aclmode,mountpoint DS`
+and `sysctl vfs.usermount=1`:
+
+```sh
+FACL_TEST_POOL=rpool/test go test -v -run Matrix ./acl
+```
+
 * `acl` package: parsing round-trips/goldens, trivial-ACL-from-mode goldens,
   inheritance goldens for every aclinherit/aclmode combination and UFS, child
   ACL layout, diff scripts (incl. 2000 randomized apply checks), validation,
@@ -271,6 +282,9 @@ The `access(2)` comparison skips when running as root.
   tampered descendants and its fix restores them; ownership plans do a real
   recursive `chgrp`; saved templates apply with a real `setfacl -M`; the
   124-entry limit is exactly where the kernel says ENOSPC.
+* `acl` matrix test (`TestMatrixZFS`, needs `FACL_TEST_POOL`): the
+  inheritance and `chmod` comparisons above on all 20 `aclinherit` ×
+  `aclmode` combinations, each on its own throwaway dataset.
 * `main` package: `-json` output for the three reports against real files
   (kernel-backed), the configuration file parser.
 * `ui` package: drives the bubbletea model with synthetic key presses
