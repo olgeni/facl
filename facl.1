@@ -7,6 +7,7 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl mouse
+.Op Fl fs Ar semantics
 .Op Ar path ...
 .Nm
 .Fl n
@@ -84,7 +85,20 @@ strips write_acl/write_owner from inherited allow entries, and a plain
 .Xr chmod 1
 under
 .Cm aclmode=discard
-throws the ACL away); on UFS the generic kernel rules apply.
+throws the ACL away); on UFS the generic kernel rules apply; on an NFSv4
+client mount the server does it, under rules
+.Nm
+can only assume (or be told with
+.Fl fs ) ,
+and the
+.Sy inherited
+flag is not carried by NFS, so
+.Fl audit
+is refused there and
+.Cm propagate
+can only recognise inherited entries that still match what the parent would
+propagate (see
+.Sx CAVEATS ) .
 .Pp
 A
 .Ar path
@@ -153,6 +167,20 @@ quit
 .It Fl mouse
 Start with mouse support enabled (click to select, click again to edit, wheel
 to scroll; hold shift to select text).
+.It Fl fs Ar semantics
+Assume these file-system semantics instead of detecting them:
+.Cm zfs ,
+.Cm zfs : Ns Ar aclinherit ,
+.Cm zfs : Ns Ar aclinherit , Ns Ar aclmode
+.Pq for instance Cm zfs:passthrough,groupmask
+or
+.Cm ufs .
+Meant for NFSv4 client mounts, where the server applies the rules and
+.Nm
+cannot ask it (it otherwise assumes
+.Cm zfs:restricted,discard
+and says so); it works on any file system.
+Applies to the TUI and to every non-interactive mode.
 .It Fl n
 Dry run: print what would be done and change nothing.
 Without
@@ -259,7 +287,14 @@ or
 print one JSON document instead of text.
 The listing has
 .Li filesystem
-.Pq Li zfs , aclinherit , aclmode
+.Po
+.Li zfs , aclinherit , aclmode ,
+plus
+.Li nfs
+and
+.Li assumed
+on NFS client mounts
+.Pc
 and
 .Li files
 .Po
@@ -378,7 +413,35 @@ and
 entries are refused by the
 .Fx
 kernel and therefore not supported.
-On NFSv4 client mounts inheritance is performed by the server; the file-system
-semantics
+On NFSv4 client mounts inheritance and
+.Xr chmod 2
+are performed by the server, under its file system's rules:
 .Nm
-assumes may not match the server's.
+assumes ZFS with default properties and flags the assumption; use
+.Fl fs
+to state what the server really is.
+NFS does not carry the NFSv4
+.Sy inherited
+flag in either direction (the
+.Fx
+NFS code has no ACE4_INHERITED_ACE): inherited entries look explicit,
+.Fl audit
+is refused (run it on the server), and
+.Cm propagate
+keeps stale inherited entries it cannot recognise
+.Pq Cm replace No does not have this problem .
+Unless the export says
+.Fl maproot=root ,
+root is mapped to nobody by the server, which the pre-flight check warns
+about.
+Entries of regular files lose
+.Sy delete_child
+on the way (predicted), the entry limit comes back as EPERM rather than
+ENOSPC, the client's attribute cache may show a stale mode right after an
+apply, and for some ACLs
+.Xr getfacl 1
+itself is refused through NFS (EACCES from its
+.Xr pathconf 2
+probe), in which case
+.Nm
+reports that error.

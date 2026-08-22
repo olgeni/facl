@@ -15,6 +15,8 @@ type jsonFS struct {
 	ZFS        bool   `json:"zfs"`
 	ACLInherit string `json:"aclinherit"`
 	ACLMode    string `json:"aclmode,omitempty"`
+	NFS        bool   `json:"nfs,omitempty"`     // NFS client mount: the server applies the semantics above
+	Assumed    bool   `json:"assumed,omitempty"` // the semantics were assumed, not detected (NFS without -fs)
 }
 
 type jsonEntry struct {
@@ -97,7 +99,7 @@ type jsonAuditDoc struct {
 }
 
 func toJSONFS(p acl.FSProps) jsonFS {
-	j := jsonFS{ZFS: p.ZFS, ACLInherit: p.Inherit.String()}
+	j := jsonFS{ZFS: p.ZFS, ACLInherit: p.Inherit.String(), NFS: p.NFS, Assumed: p.Assumed}
 	if p.ZFS {
 		j.ACLMode = p.Mode.String()
 	}

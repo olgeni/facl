@@ -89,6 +89,7 @@ func progressTick() tea.Cmd {
 type Model struct {
 	path    string          // first (primary) target
 	paths   []string        // all targets
+	fs      *acl.FSProps    // -fs override (nil: detect)
 	targets []*acl.FileInfo // loaded targets, same order as paths
 	info    *acl.FileInfo   // the primary target (targets[0])
 	props   acl.FSProps     // inheritance semantics of the file system
@@ -193,7 +194,7 @@ func (m *Model) load() tea.Cmd {
 		infos, err := acl.LoadMany(paths)
 		var props acl.FSProps
 		if err == nil {
-			props = acl.DetectProps(paths[0])
+			props = acl.ResolveProps(paths[0], m.fs)
 		}
 		return loadedMsg{infos, props, err}
 	}
@@ -1030,7 +1031,7 @@ func (m *Model) showEffective(spec string) {
 		return
 	}
 	m.effID = id
-	m.effRes = acl.EffectiveAccess(m.cur, m.info.UID, m.info.GID, id, acl.OwnerImplied(m.path))
+	m.effRes = acl.EffectiveAccess(m.cur, m.info.UID, m.info.GID, id, m.props.OwnerImplied())
 	m.vp.SetContent(m.effectiveText())
 	m.vp.GotoTop()
 	m.scr = scrEffective
@@ -1417,7 +1418,14 @@ func (m *Model) mainView() string {
 		}
 		extra = append(extra, styleMuted.Render(sel+" (f to list)"))
 	}
-	if w := chmodWarning(m.props, len(m.targets) > 1); w != "" {
+	if m.props.NFS {
+		// the NFS warning is the important one (it covers aclmode too)
+		used := 0
+		for _, e := range extra {
+			used += lipgloss.Width(e) + 3
+		}
+		extra = append(extra, nfsWarning(m.props, m.width-2-used))
+	} else if w := chmodWarning(m.props, len(m.targets) > 1); w != "" {
 		extra = append(extra, w)
 	}
 	b.WriteString(" " + strings.Join(extra, "   ") + "\n")
@@ -1539,8 +1547,9 @@ func (m *Model) mainView() string {
 
 // Run starts the TUI on one or more paths; mouse enables mouse reporting
 // from the start (it can also be toggled with m).
-func Run(paths []string, mouse bool) error {
+func Run(paths []string, mouse bool, fs *acl.FSProps) error {
 	m := New(paths...)
+	m.fs = fs
 	opts := []tea.ProgramOption{tea.WithAltScreen()}
 	if mouse {
 		m.mouse = true
@@ -1611,6 +1620,28 @@ func chmodWarning(p acl.FSProps, short bool) string {
 	return ""
 }
 
+// nfsWarning is the header warning for NFS client mounts: the longest
+// wording that fits in avail cells (the shortest one regardless).
+func nfsWarning(p acl.FSProps, avail int) string {
+	if !p.NFS {
+		return ""
+	}
+	assumed, fs := "", ""
+	if p.Assumed {
+		assumed, fs = " (semantics assumed — start with -fs to set them)", ", assumed (-fs)"
+	}
+	for _, s := range []string{
+		"⚠ NFS client mount: the server does the inheritance and chmod" + assumed + "; no inherited flag, no audit (? for details)",
+		"⚠ NFS: server-side inheritance" + fs + "; no inherited flag, no audit (?)",
+		"⚠ NFS: server inheritance" + fs + "; no I flag/audit (?)",
+	} {
+		if lipgloss.Width(s) <= avail {
+			return styleWarn.Render(s)
+		}
+	}
+	return styleWarn.Render("⚠ NFS (?)")
+}
+
 // preflight runs Plan.Preflight for the current user (best effort).
 func preflight(p *acl.Plan, path string) []acl.Problem {
 	me, err := user.Current()
@@ -1621,5 +1652,5 @@ func preflight(p *acl.Plan, path string) []acl.Problem {
 	if err != nil {
 		return nil
 	}
-	return p.Preflight(id, acl.OwnerImplied(path))
+	return p.Preflight(id, p.Props.OwnerImplied())
 }

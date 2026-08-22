@@ -2,6 +2,7 @@ package acl
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -124,5 +125,76 @@ func TestNewChildACLLayout(t *testing.T) {
 	// Inherit() is the passthrough inherited part
 	if !Inherit(parent, true).Equal(mustACL(t, "user:root:rwxp:fdI:allow,group:wheel:w:fiI:deny")) {
 		t.Fatalf("Inherit = %s", Inherit(parent, true))
+	}
+}
+
+func TestParseFSProps(t *testing.T) {
+	good := map[string]FSProps{
+		"zfs":                         ZFSDefaults,
+		"ufs":                         UFS,
+		"ZFS:passthrough":             zfs(InheritPassthrough, ACLModeDiscard),
+		"zfs:passthrough-x,groupmask": zfs(InheritPassthroughX, ACLModeGroupmask),
+		" zfs:noallow,restricted ":    zfs(InheritNoAllow, ACLModeRestricted),
+	}
+	for in, want := range good {
+		got, err := ParseFSProps(in)
+		if err != nil || got != want {
+			t.Errorf("ParseFSProps(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "ext4", "zfs:ufs", "zfs:restricted,nope", "zfs:a,b,c", "ufs:x", "zfs:"} {
+		if _, err := ParseFSProps(bad); err == nil {
+			t.Errorf("ParseFSProps(%q): expected an error", bad)
+		}
+	}
+}
+
+func TestNFSProps(t *testing.T) {
+	parent := mustACL(t, "user:root:rwxpCo:fd:allow,group:wheel:rwxCo:f:deny")
+	// inherited entries carry no I flag through NFS, the rest is the server's (assumed ZFS) rule
+	got, chmod := InheritEntries(parent, true, 0755, NFSDefaults)
+	if want := mustACL(t, "user:root:rwxp:fd:allow,group:wheel:rwxCo:fi:deny"); !got.Equal(want) || !chmod {
+		t.Errorf("NFS dir inherit:\n got  %s (chmod=%v)\n want %s", got, chmod, want)
+	}
+	// -fs override: the server's semantics change, the wire restrictions stay
+	pt := zfs(InheritPassthrough, ACLModeDiscard)
+	pt.NFS = true
+	got, _ = InheritEntries(parent, false, 0644, pt)
+	if want := mustACL(t, "user:root:rwxpCo:I:allow,group:wheel:rwxCo:I:deny"); !got.Equal(NFSDefaults.Normalize(want, false)) {
+		t.Errorf("NFS passthrough file inherit: %s", got)
+	}
+	// Normalize: I flag never, delete_child only on directories
+	a := mustACL(t, "user:root:rwxpDd:I:allow,group:wheel:D:fdI:deny")
+	if got, want := NFSDefaults.Normalize(a, false), mustACL(t, "user:root:rwxpd::allow,group:wheel:-:fd:deny"); !got.Equal(want) {
+		t.Errorf("Normalize(file) = %s, want %s", got, want)
+	}
+	if got, want := NFSDefaults.Normalize(a, true), mustACL(t, "user:root:rwxpDd::allow,group:wheel:D:fd:deny"); !got.Equal(want) {
+		t.Errorf("Normalize(dir) = %s, want %s", got, want)
+	}
+	if got := ZFSDefaults.Normalize(a, false); !got.Equal(a) {
+		t.Errorf("Normalize on ZFS changed the ACL: %s", got)
+	}
+	// words
+	if s := NFSDefaults.String(); !strings.Contains(s, "NFS") || !strings.Contains(s, "assuming") || !strings.Contains(s, "-fs") {
+		t.Errorf("String() = %q", s)
+	}
+	if s := pt.String(); !strings.Contains(s, "NFS") || strings.Contains(s, "assuming") || !strings.Contains(s, "passthrough") {
+		t.Errorf("String() = %q", s)
+	}
+	if d := NFSDefaults.Describe(); !strings.Contains(d, "server") || !strings.Contains(d, "write_acl") {
+		t.Errorf("Describe() = %q", d)
+	}
+	if NFSDefaults.OwnerImplied() != OwnerImpliedZFS || UFS.OwnerImplied() != OwnerImpliedGeneric {
+		t.Error("OwnerImplied")
+	}
+	// ResolveProps: override replaces the semantics, detection keeps the NFS flag (not NFS here)
+	r := ResolveProps(t.TempDir(), &pt)
+	if r.NFS || r.Assumed || r.Inherit != InheritPassthrough {
+		t.Errorf("ResolveProps = %v", r)
+	}
+	// withoutEntries: first equal entry removed once
+	a = mustACL(t, "user:root:r::allow,user:root:r::allow,group:wheel:w::deny")
+	if got := withoutEntries(a, mustACL(t, "user:root:r::allow,everyone@:r::allow")); !got.Equal(mustACL(t, "user:root:r::allow,group:wheel:w::deny")) {
+		t.Errorf("withoutEntries = %s", got)
 	}
 }

@@ -141,6 +141,7 @@ func BuildPlanProgress(root *FileInfo, newACL ACL, scope Scope, props FSProps, p
 	}
 	p := &Plan{Props: props, progress: progress}
 	p.tick(root.Path)
+	newACL = props.Normalize(newACL, root.IsDir)
 	p.Steps = append(p.Steps, Step{Path: root.Path, IsDir: root.IsDir, UID: root.UID, GID: root.GID, Old: root.ACL, New: newACL, Edit: Diff(root.ACL, newACL)})
 	if scope == ScopeThisOnly || !root.IsDir {
 		return p, nil
@@ -192,6 +193,12 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 			case ScopePropagate:
 				inherited, _ := InheritEntries(dirACL, fi.IsDir, fi.Mode, p.Props)
 				_, explicit := SplitInherited(fi.ACL)
+				if p.Props.NFS {
+					// no inherited flag through NFS: entries equal to what
+					// the parent propagates are taken to be the inherited
+					// part (stale ones cannot be told from explicit entries)
+					explicit = withoutEntries(explicit, inherited)
+				}
 				final = append(inherited, explicit...)
 			case ScopeReplace:
 				final = NewChildACL(dirACL, fi.IsDir, fi.Mode, p.Props)
@@ -200,6 +207,7 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 				// cannot set an empty ACL; fall back to the trivial one
 				final = TrivialFromMode(fi.Mode)
 			}
+			final = p.Props.Normalize(final, fi.IsDir)
 			p.Steps = append(p.Steps, Step{Path: fi.Path, IsDir: fi.IsDir, UID: fi.UID, GID: fi.GID, Old: fi.ACL, New: final, Edit: Diff(fi.ACL, final)})
 			if fi.IsDir {
 				next = append(next, node{fi.Path, final})
@@ -207,6 +215,20 @@ func (p *Plan) walk(dir string, dirACL ACL, scope Scope) {
 		}
 		level = next
 	}
+}
+
+// withoutEntries removes from a the first entry equal to each entry of b.
+func withoutEntries(a, b ACL) ACL {
+	out := append(ACL{}, a...)
+	for _, e := range b {
+		for i, f := range out {
+			if f.Equal(e) {
+				out = append(out[:i], out[i+1:]...)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // loadLevel reads the ACLs of paths in batches; if a batch fails (getfacl

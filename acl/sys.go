@@ -114,10 +114,14 @@ func RunSetfacl(args []string, files []string) error {
 }
 
 // IsZFS reports whether path lives on a ZFS file system.
-func IsZFS(path string) bool {
+func IsZFS(path string) bool { return fsType(path) == "zfs" }
+
+// fsType returns the statfs(2) fstypename of the file system holding path
+// ("zfs", "ufs", "nfs", ...), "" if it cannot be told.
+func fsType(path string) string {
 	var st unix.Statfs_t
 	if err := unix.Statfs(path, &st); err != nil {
-		return false
+		return ""
 	}
 	n := 0
 	for n < len(st.Fstypename) && st.Fstypename[n] != 0 {
@@ -127,7 +131,7 @@ func IsZFS(path string) bool {
 	for i := 0; i < n; i++ {
 		b[i] = byte(st.Fstypename[i])
 	}
-	return string(b) == "zfs"
+	return string(b)
 }
 
 // OwnerImplied returns the permissions the kernel grants the owner of path
@@ -139,14 +143,33 @@ func OwnerImplied(path string) Perm {
 	return OwnerImpliedGeneric
 }
 
+// ResolveProps is DetectProps with an optional override (the -fs option):
+// the override's semantics replace the detected ones, the NFS flag stays
+// what detection found (the wire restrictions hold whatever the server).
+func ResolveProps(path string, override *FSProps) FSProps {
+	d := DetectProps(path)
+	if override == nil {
+		return d
+	}
+	o := *override
+	o.NFS, o.Assumed = d.NFS, false
+	return o
+}
+
 // ZFSCmd is the zfs(8) command used to read dataset properties.
 var ZFSCmd = "zfs"
 
 // DetectProps finds out how the file system holding path inherits ACLs:
-// UFS semantics for non-ZFS file systems, otherwise the dataset's
-// aclinherit/aclmode properties (ZFS defaults if zfs(8) cannot be asked).
+// the dataset's aclinherit/aclmode properties on ZFS (ZFS defaults if
+// zfs(8) cannot be asked), NFSDefaults on an NFS client mount (the server
+// decides and cannot be asked; see ResolveProps for the override), UFS
+// semantics elsewhere.
 func DetectProps(path string) FSProps {
-	if !IsZFS(path) {
+	switch fsType(path) {
+	case "nfs":
+		return NFSDefaults
+	case "zfs":
+	default:
 		return UFS
 	}
 	p := ZFSDefaults

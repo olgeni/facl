@@ -90,6 +90,14 @@ Apply scopes (directories)
   nfsv4acls the generic kernel rules apply (owner@/group@/everyone@ are not
   inherited, write bits are stripped). The entry editor warns when an entry
   will not be inherited as written.
+  On an NFSv4 client mount the *server* does the inheritance and facl cannot
+  see its settings: it assumes ZFS aclinherit=restricted aclmode=discard
+  unless started with -fs (e.g. -fs zfs:passthrough,groupmask or -fs ufs).
+  NFS does not carry the inherited (I) flag, so inherited entries look
+  explicit, the audit (a) is unavailable, and propagate only recognises
+  inherited entries that still match what the parent propagates; root is
+  mapped to nobody by the server unless exported with -maproot=root (the
+  pre-flight warns); delete_child is dropped from file entries.
 
 Everything is applied with setfacl -x/-a edits computed by diffing the old
 and new ACL, so each file is rewritten atomically and exactly as previewed.

@@ -31,6 +31,21 @@ func TestPreflight(t *testing.T) {
 	if probs := p.Preflight(Identity{UID: 0, GIDs: []int{0}}, OwnerImpliedZFS); len(probs) != 0 {
 		t.Fatalf("root problems = %v", probs)
 	}
+	// ... except through NFS, where root is nobody unless -maproot=root:
+	// every changed path not owned by nobody and not granting nobody
+	// write_acl, and every chown
+	nobodys := Step{Path: "/nobodys", UID: NobodyUID, GID: NobodyUID, Old: triv, New: triv[1:], Edit: Diff(triv, triv[1:])}
+	open := Step{Path: "/open", UID: 5000, GID: 5000, Old: mustACL(t, "everyone@:C::allow,"+triv.String()), New: triv, Edit: Diff(mustACL(t, "everyone@:C::allow,"+triv.String()), triv)}
+	nfs := &Plan{Props: NFSDefaults, Steps: []Step{mine, theirs, granted, same, nobodys, open}, Chowns: p.Chowns}
+	probs = nfs.Preflight(Identity{UID: 0, GIDs: []int{0}}, OwnerImpliedZFS)
+	got = map[string]int{}
+	for _, pr := range probs {
+		got[pr.Path]++
+	}
+	// setfacl: /mine, /theirs, /granted (user:1001 write_acl is not nobody's); chowns: the 4 real changes (3 on /mine, 1 on /theirs)
+	if len(probs) != 7 || got["/mine"] != 4 || got["/theirs"] != 2 || got["/granted"] != 1 || got["/nobodys"] != 0 || got["/open"] != 0 {
+		t.Fatalf("NFS root problems = %v", probs)
+	}
 	// unknown owner: cannot tell, no warning
 	unk := &Plan{Steps: []Step{{Path: "/x", UID: -1, GID: -1, Old: triv, New: triv[1:], Edit: Diff(triv, triv[1:])}}}
 	if probs := unk.Preflight(bob, OwnerImpliedZFS); len(probs) != 0 {

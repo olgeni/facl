@@ -35,6 +35,7 @@ func main() {
 	flag.StringVar(&o.chown, "chown", "", "non-interactive: change ownership (USER, :GROUP or USER:GROUP), alone or with -set")
 	flag.BoolVar(&o.recursive, "R", false, "with -chown: also change the ownership of all descendants")
 	flag.BoolVar(&o.json, "json", false, "non-interactive: JSON output for -n (ACLs), -effective and -audit")
+	fsSpec := flag.String("fs", "", "assume these file-system semantics instead of detecting them — for NFS client mounts, where the server decides: zfs[:ACLINHERIT[,ACLMODE]] (e.g. zfs:passthrough,groupmask) or ufs")
 	for _, w := range applyConfig(flag.CommandLine) {
 		fmt.Fprintln(os.Stderr, "facl: warning:", w)
 	}
@@ -42,6 +43,14 @@ func main() {
 	if *showVersion {
 		fmt.Println("facl", version)
 		return
+	}
+	if *fsSpec != "" {
+		p, err := acl.ParseFSProps(*fsSpec)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			os.Exit(2)
+		}
+		o.fs = &p
 	}
 	paths := flag.Args()
 	if len(paths) == 0 {
@@ -65,7 +74,7 @@ func main() {
 	if o.nonInteractive() {
 		os.Exit(runCLI(o, paths, os.Stdout, os.Stdin))
 	}
-	if err := ui.Run(paths, *mouse); err != nil {
+	if err := ui.Run(paths, *mouse, o.fs); err != nil {
 		fmt.Fprintln(os.Stderr, "facl:", err)
 		os.Exit(1)
 	}

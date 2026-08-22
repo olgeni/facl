@@ -21,13 +21,14 @@ type cliOptions struct {
 	yes       bool
 	effective string
 	chmod     string
-	chown     string // USER, :GROUP or USER:GROUP
-	recursive bool   // -R: chown descendants too
-	save      string // save the first path's ACL as this template
-	templates bool   // list templates
-	audit     bool   // report inheritance drift under each path
-	fix       bool   // with -audit: repair it (propagate)
-	json      bool   // -json: machine-readable output for -n, -effective, -audit
+	chown     string       // USER, :GROUP or USER:GROUP
+	recursive bool         // -R: chown descendants too
+	save      string       // save the first path's ACL as this template
+	templates bool         // list templates
+	audit     bool         // report inheritance drift under each path
+	fix       bool         // with -audit: repair it (propagate)
+	json      bool         // -json: machine-readable output for -n, -effective, -audit
+	fs        *acl.FSProps // -fs: assume these semantics instead of detecting them (nil: detect)
 }
 
 func (o cliOptions) nonInteractive() bool {
@@ -110,7 +111,7 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 	for i := range infos {
 		targets[i] = &infos[i]
 	}
-	props := acl.DetectProps(paths[0])
+	props := acl.ResolveProps(paths[0], o.fs)
 
 	switch {
 	case o.audit:
@@ -193,7 +194,7 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		if o.json {
 			doc := jsonEffectiveDoc{FS: toJSONFS(props), Files: []jsonEffective{}}
 			for _, fi := range targets {
-				doc.Files = append(doc.Files, toJSONEffective(fi, id, acl.OwnerImplied(fi.Path)))
+				doc.Files = append(doc.Files, toJSONEffective(fi, id, props.OwnerImplied()))
 			}
 			if err := writeJSON(out, doc); err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)
@@ -202,7 +203,7 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			return 0
 		}
 		for _, fi := range targets {
-			printEffective(out, fi, id, acl.OwnerImplied(fi.Path))
+			printEffective(out, fi, id, props.OwnerImplied())
 		}
 		return 0
 	case o.chmod != "":
@@ -335,7 +336,7 @@ func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, r
 	}
 	if me, err := user.Current(); err == nil {
 		if id, err := acl.IdentityFor("user:" + me.Username); err == nil {
-			for _, pr := range p.Preflight(id, acl.OwnerImplied(root.Path)) {
+			for _, pr := range p.Preflight(id, props.OwnerImplied()) {
 				fmt.Fprintf(out, "# warning: %s\n", pr)
 			}
 		}

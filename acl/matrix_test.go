@@ -15,6 +15,11 @@ package acl
 //	newfs -U /dev/md0 && tunefs -N enable /dev/md0
 //	mount /dev/md0 /mnt/facl-ufs && chown $USER /mnt/facl-ufs
 //	FACL_TEST_UFS=/mnt/facl-ufs go test -run Matrix ./acl
+//
+// TestMatrixNFS runs them on an NFSv4 client mount named in $FACL_TEST_NFS;
+// $FACL_TEST_NFS_FS (a -fs value) says what the server is, default the
+// assumed ZFS defaults. A loopback export of a ZFS dataset is enough (see
+// the README).
 
 import (
 	"fmt"
@@ -122,6 +127,51 @@ func TestMatrixUFS(t *testing.T) {
 	if props != UFS {
 		t.Fatalf("%s: DetectProps %v, want %v", base, props, UFS)
 	}
+	dir, err := os.MkdirTemp(base, "facl-matrix-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		exec.Command(SetfaclCmd, "-R", "-b", dir).Run()
+		exec.Command("chmod", "-R", "u+rwX", dir).Run()
+		os.RemoveAll(dir)
+	})
+	sub := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.Mkdir(p, 0755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Run("inherit", func(t *testing.T) { checkInheritMatchesKernel(t, sub("inherit"), props) })
+	t.Run("chmod", func(t *testing.T) { checkChmodMatchesKernel(t, sub("chmod"), props) })
+	t.Run("mode", func(t *testing.T) { checkDerivedModeMatchesStat(t, sub("mode"), props) })
+}
+
+func TestMatrixNFS(t *testing.T) {
+	base := os.Getenv("FACL_TEST_NFS")
+	if base == "" {
+		t.Skip("set FACL_TEST_NFS=<dir on an NFSv4 client mount> (and FACL_TEST_NFS_FS=zfs:...|ufs for the server's semantics) to run")
+	}
+	if _, err := exec.LookPath(SetfaclCmd); err != nil {
+		t.Skip(err)
+	}
+	if ok, err := IsNFSv4(base); err != nil || !ok {
+		t.Fatalf("%s: not an NFSv4 ACL file system (err=%v)", base, err)
+	}
+	var override *FSProps
+	if spec := os.Getenv("FACL_TEST_NFS_FS"); spec != "" {
+		p, err := ParseFSProps(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		override = &p
+	}
+	props := ResolveProps(base, override)
+	if !props.NFS {
+		t.Fatalf("%s: DetectProps %v, not an NFS client mount", base, props)
+	}
+	t.Logf("%s", props)
 	dir, err := os.MkdirTemp(base, "facl-matrix-")
 	if err != nil {
 		t.Fatal(err)

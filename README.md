@@ -163,7 +163,11 @@ NFSv4: on ZFS the dataset's `aclinherit` (`restricted` — the default — strip
 `restricted`) properties are read with `zfs get` and shown in the header and in
 the apply preview; on UFS with `nfsv4acls` the generic kernel rules apply
 (`acl_nfs4_inherit_entries`: owner@/group@/everyone@ are not inherited, write
-bits are stripped and masked by the group mode). Freshly created children are
+bits are stripped and masked by the group mode); on an NFSv4 client mount the
+*server* does the inheritance and facl cannot see its settings, so it assumes
+ZFS with default properties and says so — start it with `-fs zfs:ACLINHERIT,ACLMODE`
+or `-fs ufs` to tell it what the server really is (see "NFS client mounts"
+below). Freshly created children are
 modelled exactly like `zfs_acl_chmod()` lays them out: mode deny entries,
 then inherited entries, then the mode allow entries. The entry editor warns
 when an entry will not be inherited as written (e.g. `write_acl` under
@@ -236,6 +240,39 @@ Command-line flags override it; unknown keys are warned about, never fatal.
 `-scope` values, `user:`/`group:` principals for `-effective`, users and
 groups for `-chown` and saved templates (`@NAME`) for `-set`.
 
+## NFS client mounts
+
+On an NFSv4 mount (`mount -t nfs -o nfsv4 …`) facl works, with four things
+worth knowing — all of them verified against a loopback export of a ZFS
+dataset (see the test recipe below):
+
+* **Inheritance and chmod happen on the server**, under *its* file system's
+  rules. facl cannot ask the server, so it assumes ZFS `aclinherit=restricted
+  aclmode=discard` (most servers) and flags the assumption in the header, the
+  plan preview and `-json` (`"nfs": true, "assumed": true`). `-fs
+  zfs[:ACLINHERIT[,ACLMODE]]` or `-fs ufs` replaces the assumption.
+* **The inherited flag (`I`) does not cross NFS** — FreeBSD's NFS code has no
+  `ACE4_INHERITED_ACE`, in either direction. Entries the server inherited show
+  up as plain entries, and an `I` you set is dropped. Consequences: `-audit`
+  is refused on NFS (it cannot tell inherited from explicit entries — run it
+  on the server); *propagate* treats entries equal to what the parent would
+  propagate as the inherited part, so it stays idempotent, but stale inherited
+  entries that no longer match look explicit and are kept (*replace* has no
+  such problem); predicted child ACLs carry no `I`.
+* **Root is not root**: unless the export says `-maproot=root`, the server maps
+  uid 0 to `nobody`. The pre-flight check, which normally says nothing for
+  root, warns on NFS about every path where `nobody` would not be allowed to
+  `setfacl` or `chown`.
+* **Wire details**: `delete_child` is dropped from the entries of regular
+  files (the protocol only carries it for directories — predictions account
+  for it); the kernel's 124-entry limit comes back as EPERM instead of ENOSPC;
+  the client's attribute cache can show a stale mode right after an apply;
+  and for some ACLs `getfacl` itself is refused through NFS (its `pathconf`
+  probe gets EACCES — the server checks `read_attributes` on GETATTR and the
+  client caches the verdict), in which case facl reports that error and a
+  `chmod` from the owner (under `aclmode=discard`) or a fix on the server
+  gets you back in.
+
 ## Tests
 
 ```sh
@@ -280,6 +317,22 @@ FACL_TEST_UFS=/mnt/facl-ufs go test -v -run Matrix ./acl
 (`TMPDIR=/mnt/facl-ufs go test -run Integration ./acl` runs every
 kernel-backed test there, with UFS expectations.)
 
+`TestMatrixNFS` runs the inheritance and `chmod` comparisons through an NFSv4
+client mount named in `FACL_TEST_NFS` (`FACL_TEST_NFS_FS`, a `-fs` value,
+says what the server is; default the assumed ZFS defaults). A loopback export
+of a ZFS dataset, nothing persisted (`onestart`), is enough:
+
+```sh
+sudo zfs create -o mountpoint=/export/facl rpool/test/nfs && sudo chown $USER /export/facl
+printf 'V4: /export -sec=sys\n/export/facl localhost\n' | sudo tee /etc/exports
+sudo service rpcbind onestart; sudo service nfsuserd onestart
+sudo service mountd onestart; sudo service nfsd onestart
+sudo sysctl vfs.nfsd.server_max_nfsvers=4           # the rc script caps it at 3 without nfsv4_server_enable
+sudo mkdir -p /mnt/facl-nfs && sudo mount -t nfs -o nfsv4 localhost:/facl /mnt/facl-nfs
+FACL_TEST_NFS=/mnt/facl-nfs go test -v -run Matrix ./acl
+TMPDIR=/mnt/facl-nfs go test -v -run Integration ./acl   # every kernel-backed test, NFS expectations
+```
+
 * `acl` package: parsing round-trips/goldens, trivial-ACL-from-mode goldens,
   inheritance goldens for every aclinherit/aclmode combination and UFS, child
   ACL layout, diff scripts (incl. 2000 randomized apply checks), validation,
@@ -302,7 +355,9 @@ kernel-backed test there, with UFS expectations.)
   inheritance and `chmod` comparisons above on all 20 `aclinherit` ×
   `aclmode` combinations, each on its own throwaway dataset;
   `TestMatrixUFS` (needs `FACL_TEST_UFS`) runs the inheritance, `chmod` and
-  derived-mode comparisons on a UFS file system with `nfsv4acls`.
+  derived-mode comparisons on a UFS file system with `nfsv4acls`;
+  `TestMatrixNFS` (needs `FACL_TEST_NFS`) the inheritance and `chmod` ones
+  through an NFSv4 client mount.
 * `main` package: `-json` output for the three reports against real files
   (kernel-backed), the configuration file parser.
 * `ui` package: drives the bubbletea model with synthetic key presses

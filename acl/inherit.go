@@ -101,10 +101,23 @@ type FSProps struct {
 	ZFS     bool // false: UFS / generic NFSv4 semantics
 	Inherit InheritMode
 	Mode    ACLMode // ZFS only
+	// NFS: the tree is on an NFSv4 client mount. Inheritance and chmod are
+	// done by the server, whose file system is described by ZFS/Inherit/
+	// Mode — assumed (see Assumed) or given with -fs. NFS does not carry
+	// the inherited (I) flag, drops delete_child from file entries and
+	// maps root to nobody unless the export says otherwise.
+	NFS bool
+	// Assumed: ZFS/Inherit/Mode were not detected but assumed (NFS without
+	// an override).
+	Assumed bool
 }
 
 // ZFSDefaults are the ZFS defaults (aclinherit=restricted, aclmode=discard).
 var ZFSDefaults = FSProps{ZFS: true, Inherit: InheritRestricted, Mode: ACLModeDiscard}
+
+// NFSDefaults is what an NFSv4 client mount is assumed to be served from
+// when nothing better is known: a ZFS dataset with default properties.
+var NFSDefaults = FSProps{ZFS: true, Inherit: InheritRestricted, Mode: ACLModeDiscard, NFS: true, Assumed: true}
 
 // Passthrough is pure NFSv4 inheritance (ZFS aclinherit=passthrough): useful
 // to see inheritance without any file-system specific stripping.
@@ -114,14 +127,98 @@ var Passthrough = FSProps{ZFS: true, Inherit: InheritPassthrough, Mode: ACLModeD
 var UFS = FSProps{ZFS: false, Inherit: InheritGeneric}
 
 func (p FSProps) String() string {
-	if !p.ZFS {
-		return "UFS nfsv4acls (generic NFSv4 inheritance)"
+	base := "UFS nfsv4acls (generic NFSv4 inheritance)"
+	if p.ZFS {
+		base = fmt.Sprintf("ZFS aclinherit=%s aclmode=%s", p.Inherit, p.Mode)
 	}
-	return fmt.Sprintf("ZFS aclinherit=%s aclmode=%s", p.Inherit, p.Mode)
+	switch {
+	case p.NFS && p.Assumed:
+		return "NFS — assuming " + base + " on the server (-fs to override)"
+	case p.NFS:
+		return "NFS — " + base + " on the server (-fs)"
+	}
+	return base
+}
+
+// ParseFSProps parses a -fs value: "zfs", "zfs:ACLINHERIT",
+// "zfs:ACLINHERIT,ACLMODE" or "ufs". The NFS flag is left unset (see
+// ResolveProps).
+func ParseFSProps(s string) (FSProps, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	kind, rest, found := strings.Cut(s, ":")
+	if found && rest == "" {
+		return FSProps{}, fmt.Errorf("-fs %s: missing value after the colon", s)
+	}
+	switch kind {
+	case "ufs":
+		if rest != "" {
+			return FSProps{}, fmt.Errorf("-fs ufs takes no parameters")
+		}
+		return UFS, nil
+	case "zfs":
+		p := ZFSDefaults
+		if rest == "" {
+			return p, nil
+		}
+		parts := strings.Split(rest, ",")
+		if len(parts) > 2 {
+			return FSProps{}, fmt.Errorf("-fs %s: use zfs[:aclinherit[,aclmode]]", s)
+		}
+		inh, err := ParseInheritMode(parts[0])
+		if err != nil || inh == InheritGeneric {
+			return FSProps{}, fmt.Errorf("-fs %s: unknown aclinherit value %q (restricted, passthrough, passthrough-x, noallow, discard)", s, parts[0])
+		}
+		p.Inherit = inh
+		if len(parts) == 2 {
+			if p.Mode, err = ParseACLMode(parts[1]); err != nil {
+				return FSProps{}, fmt.Errorf("-fs %s: unknown aclmode value %q (discard, groupmask, passthrough, restricted)", s, parts[1])
+			}
+		}
+		return p, nil
+	}
+	return FSProps{}, fmt.Errorf("-fs %s: use zfs[:aclinherit[,aclmode]] or ufs", s)
+}
+
+// OwnerImplied returns the permissions the (server's) kernel grants the
+// owner implicitly under these semantics (see EffectiveAccess).
+func (p FSProps) OwnerImplied() Perm {
+	if p.ZFS {
+		return OwnerImpliedZFS
+	}
+	return OwnerImpliedGeneric
+}
+
+// Normalize returns a as it will read back after being set through this
+// file system: through NFS the inherited flag does not survive the wire
+// (FreeBSD's NFS code does not know ACE4_INHERITED_ACE) and delete_child
+// is dropped from the entries of regular files (the protocol only sends it
+// for directories). Elsewhere a is returned unchanged.
+func (p FSProps) Normalize(a ACL, isDir bool) ACL {
+	if !p.NFS {
+		return a
+	}
+	out := make(ACL, 0, len(a))
+	for _, e := range a {
+		e.Flags &^= Inherited
+		if !isDir {
+			e.Perms &^= DeleteChild
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // Describe explains what the inheritance mode does to inherited entries.
 func (p FSProps) Describe() string {
+	if p.NFS {
+		q := p
+		q.NFS, q.Assumed = false, false
+		pre := "the NFS server does the inheritance"
+		if p.Assumed {
+			pre += " (semantics assumed, -fs to set them)"
+		}
+		return pre + "; the inherited flag does not cross NFS; " + q.Describe()
+	}
 	if !p.ZFS {
 		return "owner@/group@/everyone@ entries are not inherited; inherited allow entries lose write_acl/write_owner/write_attributes/write_xattr and are limited by the group bits of the creation mode"
 	}
@@ -224,6 +321,11 @@ func InheritEntries(parent ACL, childIsDir bool, childMode fs.FileMode, props FS
 	}
 	if props.Mode == ACLModeRestricted && len(inherited) > 0 {
 		needChmod = false
+	}
+	if props.NFS {
+		// the server sets the inherited flag, the client never sees it (and
+		// files lose delete_child on the way)
+		inherited = props.Normalize(inherited, childIsDir)
 	}
 	return inherited, needChmod
 }

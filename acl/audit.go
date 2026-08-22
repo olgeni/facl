@@ -56,6 +56,9 @@ func Audit(root *FileInfo, props FSProps) (*AuditReport, error) {
 
 // AuditProgress is Audit with a progress callback (may be nil).
 func AuditProgress(root *FileInfo, props FSProps, progress Progress) (*AuditReport, error) {
+	if props.NFS {
+		return nil, fmt.Errorf("audit is not possible on an NFS client mount: NFS does not carry the inherited flag, so inherited entries cannot be told from explicit ones (run the audit on the server)")
+	}
 	if !root.IsDir {
 		return nil, fmt.Errorf("%s is not a directory", root.Path)
 	}
