@@ -265,26 +265,44 @@ and `sysctl vfs.usermount=1`:
 FACL_TEST_POOL=rpool/test go test -v -run Matrix ./acl
 ```
 
+`TestMatrixUFS` does the same for the UFS rules (`acl_nfs4_inherit_entries`,
+`acl_nfs4_sync_mode_from_acl`) on a UFS file system mounted with `nfsv4acls`,
+named in `FACL_TEST_UFS`; a throwaway image is enough:
+
+```sh
+sudo mdconfig -a -t swap -s 256m                       # prints md0
+sudo newfs -U /dev/md0 && sudo tunefs -N enable /dev/md0
+sudo mkdir -p /mnt/facl-ufs && sudo mount /dev/md0 /mnt/facl-ufs
+sudo chown $USER /mnt/facl-ufs
+FACL_TEST_UFS=/mnt/facl-ufs go test -v -run Matrix ./acl
+```
+
+(`TMPDIR=/mnt/facl-ufs go test -run Integration ./acl` runs every
+kernel-backed test there, with UFS expectations.)
+
 * `acl` package: parsing round-trips/goldens, trivial-ACL-from-mode goldens,
   inheritance goldens for every aclinherit/aclmode combination and UFS, child
   ACL layout, diff scripts (incl. 2000 randomized apply checks), validation,
   planning.
 * `acl` integration tests (skipped unless the temp dir is on an NFSv4 file
   system and `setfacl` exists): trivial ACL == `setfacl -b` for 21 modes;
-  inheritance == what ZFS actually gives new children for 6 parent shapes ×
-  6 creation modes × file/dir (including grandchildren and
-  `aclinherit=restricted` stripping), using the dataset's real properties; diff scripts apply exactly; propagate/replace plans are
+  inheritance == what the kernel actually gives new children for 6 parent
+  shapes × 6 creation modes × file/dir (including grandchildren and
+  `aclinherit=restricted` stripping), using the file system's real rules
+  (ZFS properties or UFS); diff scripts apply exactly; propagate/replace plans are
   correct and idempotent; symlinks are skipped; effective access for the
   current user agrees with `access(2)` for a set of allow/deny shapes;
   multi-target plans touch each path once with explicit targets winning;
-  `ModeFromACL` matches `stat(2)` after `setfacl` and `Chmod` matches a real
+  `DerivedMode` matches `stat(2)` after `setfacl` and `Chmod` matches a real
   `chmod(2)` under the dataset's `aclmode`; the drift audit finds exactly the
   tampered descendants and its fix restores them; ownership plans do a real
   recursive `chgrp`; saved templates apply with a real `setfacl -M`; the
   124-entry limit is exactly where the kernel says ENOSPC.
-* `acl` matrix test (`TestMatrixZFS`, needs `FACL_TEST_POOL`): the
+* `acl` matrix tests: `TestMatrixZFS` (needs `FACL_TEST_POOL`) runs the
   inheritance and `chmod` comparisons above on all 20 `aclinherit` ×
-  `aclmode` combinations, each on its own throwaway dataset.
+  `aclmode` combinations, each on its own throwaway dataset;
+  `TestMatrixUFS` (needs `FACL_TEST_UFS`) runs the inheritance, `chmod` and
+  derived-mode comparisons on a UFS file system with `nfsv4acls`.
 * `main` package: `-json` output for the three reports against real files
   (kernel-backed), the configuration file parser.
 * `ui` package: drives the bubbletea model with synthetic key presses

@@ -219,9 +219,7 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 				continue
 			}
 			fmt.Fprint(out, res.Lines())
-			if props.ZFS {
-				fmt.Fprintf(out, "# mode derived from that ACL: %04o\n", acl.ModeFromACL(res, fi.UID, fi.GID))
-			}
+			fmt.Fprintf(out, "# mode derived from that ACL: %04o\n", acl.DerivedMode(res, fi.UID, fi.GID, props))
 		}
 		return 0
 	case o.set != "" || o.chown != "":
@@ -360,8 +358,8 @@ func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, r
 		for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
 			fmt.Fprintf(out, "#   %s\n", strings.TrimSpace(line))
 		}
-		if props.ZFS && changed[0].Path == root.Path {
-			fmt.Fprintf(out, "# mode after apply (derived from the ACL by ZFS): %04o\n", acl.ModeFromACL(changed[0].New, root.UID, root.GID))
+		if changed[0].Path == root.Path {
+			fmt.Fprintf(out, "# mode after apply (derived from the ACL by the kernel): %04o\n", acl.DerivedMode(changed[0].New, root.UID, root.GID, props))
 		}
 	} else if len(p.Chowns) == 0 {
 		fmt.Fprintln(out, "# nothing to do")

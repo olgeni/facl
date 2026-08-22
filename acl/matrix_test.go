@@ -7,6 +7,14 @@ package acl
 // and vfs.usermount=1.
 //
 //	FACL_TEST_POOL=rpool/test go test -run Matrix ./acl
+//
+// TestMatrixUFS runs the same comparisons on a UFS file system mounted with
+// nfsv4acls, named in $FACL_TEST_UFS (a writable directory on it), e.g.
+//
+//	mdconfig -a -t swap -s 256m            # -> md0
+//	newfs -U /dev/md0 && tunefs -N enable /dev/md0
+//	mount /dev/md0 /mnt/facl-ufs && chown $USER /mnt/facl-ufs
+//	FACL_TEST_UFS=/mnt/facl-ufs go test -run Matrix ./acl
 
 import (
 	"fmt"
@@ -97,4 +105,40 @@ func TestMatrixZFS(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestMatrixUFS(t *testing.T) {
+	base := os.Getenv("FACL_TEST_UFS")
+	if base == "" {
+		t.Skip("set FACL_TEST_UFS=<dir on a UFS file system mounted with nfsv4acls> to run")
+	}
+	if _, err := exec.LookPath(SetfaclCmd); err != nil {
+		t.Skip(err)
+	}
+	if ok, err := IsNFSv4(base); err != nil || !ok {
+		t.Fatalf("%s: not an NFSv4 ACL file system (err=%v)", base, err)
+	}
+	props := DetectProps(base)
+	if props != UFS {
+		t.Fatalf("%s: DetectProps %v, want %v", base, props, UFS)
+	}
+	dir, err := os.MkdirTemp(base, "facl-matrix-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		exec.Command(SetfaclCmd, "-R", "-b", dir).Run()
+		exec.Command("chmod", "-R", "u+rwX", dir).Run()
+		os.RemoveAll(dir)
+	})
+	sub := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.Mkdir(p, 0755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Run("inherit", func(t *testing.T) { checkInheritMatchesKernel(t, sub("inherit"), props) })
+	t.Run("chmod", func(t *testing.T) { checkChmodMatchesKernel(t, sub("chmod"), props) })
+	t.Run("mode", func(t *testing.T) { checkDerivedModeMatchesStat(t, sub("mode"), props) })
 }

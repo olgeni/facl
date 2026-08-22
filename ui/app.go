@@ -749,9 +749,7 @@ func (m *Model) showChmod(mode os.FileMode) {
 	} else {
 		b.WriteString(styleOK.Render("✓ User/group entries are kept.") + "\n")
 	}
-	if m.props.ZFS {
-		fmt.Fprintf(&b, "%s %04o\n", styleLabel.Render("Mode derived from that ACL:"), acl.ModeFromACL(res, m.info.UID, m.info.GID))
-	}
+	fmt.Fprintf(&b, "%s %04o\n", styleLabel.Render("Mode derived from that ACL:"), acl.DerivedMode(res, m.info.UID, m.info.GID, m.props))
 	b.WriteString("\n" + styleMuted.Render("enter: take this ACL as the current edit (then A to apply, or u to undo) · c: another mode · esc: back") + "\n")
 	m.vp.SetContent(b.String())
 	m.vp.GotoTop()
@@ -1310,10 +1308,8 @@ func (m *Model) planText() string {
 			for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
 				b.WriteString("      " + styleMuted.Render(line) + "\n")
 			}
-			if p.Props.ZFS {
-				mode := acl.ModeFromACL(changed[0].New, m.info.UID, m.info.GID)
-				b.WriteString(styleMuted.Render(fmt.Sprintf("      mode after apply (derived from the ACL by ZFS): %04o %s", mode, mode.Perm().String()[1:])) + "\n")
-			}
+			mode := acl.DerivedMode(changed[0].New, m.info.UID, m.info.GID, p.Props)
+			b.WriteString(styleMuted.Render(fmt.Sprintf("      mode after apply (derived from the ACL by the kernel): %04o %s", mode, mode.Perm().String()[1:])) + "\n")
 		}
 		b.WriteString("\n")
 	}

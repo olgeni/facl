@@ -87,18 +87,15 @@ func TestIntegrationTrivialMatchesSetfaclB(t *testing.T) {
 	}
 }
 
-func TestIntegrationInheritMatchesZFS(t *testing.T) {
+func TestIntegrationInheritMatchesKernel(t *testing.T) {
 	root := nfs4TempDir(t)
 	props := DetectProps(root)
 	t.Logf("file system: %s", props)
-	if !props.ZFS {
-		t.Skip("not ZFS")
-	}
 	checkInheritMatchesKernel(t, root, props)
 }
 
 // checkInheritMatchesKernel creates parents with assorted inheritable ACLs
-// under root (a ZFS dataset with properties props), children with assorted
+// under root (a file system with properties props), children with assorted
 // modes below them, and compares the kernel's result with NewChildACL /
 // InheritEntries.
 func checkInheritMatchesKernel(t *testing.T, root string, props FSProps) {
@@ -148,16 +145,16 @@ func checkInheritMatchesKernel(t *testing.T, root string, props FSProps) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// ZFS recomputes the mode from the resulting ACL (zfs_mode_compute),
-				// so use the creation mode, not what stat reports now
+				// the kernel recomputes the mode from the resulting ACL, so
+				// use the creation mode, not what stat reports now
 				wantACL := NewChildACL(parent, c.isDir, cm, props)
 				if !fi.ACL.Equal(wantACL) {
-					t.Errorf("parent %d (%s) child dir=%v mode %04o:\n zfs  %s\n ours %s", i, pa, c.isDir, uint32(cm), fi.ACL, wantACL)
+					t.Errorf("parent %d (%s) child dir=%v mode %04o:\n kernel %s\n ours   %s", i, pa, c.isDir, uint32(cm), fi.ACL, wantACL)
 				}
 				gotInh, _ := SplitInherited(fi.ACL)
 				wantInh, _ := InheritEntries(parent, c.isDir, cm, props)
 				if !gotInh.Equal(wantInh) {
-					t.Errorf("parent %d (%s) child dir=%v inherited part:\n zfs  %s\n ours %s", i, pa, c.isDir, gotInh, wantInh)
+					t.Errorf("parent %d (%s) child dir=%v inherited part:\n kernel %s\n ours   %s", i, pa, c.isDir, gotInh, wantInh)
 				}
 			}
 			if err := os.Chmod(sub, 0755); err != nil {
@@ -175,7 +172,7 @@ func checkInheritMatchesKernel(t *testing.T, root string, props FSProps) {
 			t.Fatal(err)
 		}
 		if got, want := loadACL(t, deep), NewChildACL(loadACL(t, sub), true, 0755|os.ModeDir, props); !got.Equal(want) {
-			t.Errorf("parent %d grandchild:\n zfs  %s\n ours %s", i, got, want)
+			t.Errorf("parent %d grandchild:\n kernel %s\n ours   %s", i, got, want)
 		}
 	}
 }
@@ -184,7 +181,10 @@ func TestIntegrationDetectProps(t *testing.T) {
 	dir := nfs4TempDir(t)
 	p := DetectProps(dir)
 	if !p.ZFS {
-		t.Skipf("%s is not ZFS", dir)
+		if p != UFS {
+			t.Fatalf("non-ZFS props %v, want %v", p, UFS)
+		}
+		return
 	}
 	if _, ok := inheritNames[p.Inherit]; !ok || p.Inherit == InheritGeneric {
 		t.Fatalf("bad inherit mode %v", p.Inherit)
@@ -274,8 +274,9 @@ func TestIntegrationPlanPropagate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	props := DetectProps(root)
 	newACL := append(mustACL(t, "user:root:rwxp:fd:allow,everyone@:w:fi:deny"), rootInfo.ACL...)
-	plan, err := BuildPlan(rootInfo, newACL, ScopePropagate, DetectProps(root))
+	plan, err := BuildPlan(rootInfo, newACL, ScopePropagate, props)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,15 +297,19 @@ func TestIntegrationPlanPropagate(t *testing.T) {
 	}
 	// the link target (a) was reached through its real path only once; symlink untouched
 	rootACL := loadACL(t, root)
+	inh := func(parent ACL, isDir bool, mode os.FileMode, explicit string) string {
+		i, _ := InheritEntries(parent, isDir, mode, props)
+		return strings.Join([]string{i.String(), explicit, TrivialFromMode(mode).String()}, ",")
+	}
 	checks := map[string]string{
-		a:    Inherit(rootACL, false).String() + "," + TrivialFromMode(0644).String(), // stale I entry replaced
-		sub:  Inherit(rootACL, true).String() + ",group:wheel:r-------------:f------:allow," + TrivialFromMode(0755).String(),
-		b:    Inherit(loadACL(t, sub), false).String() + "," + TrivialFromMode(0644).String(),
-		deep: Inherit(loadACL(t, sub), true).String() + "," + TrivialFromMode(0755).String(),
-		c:    Inherit(loadACL(t, deep), false).String() + "," + TrivialFromMode(0644).String(),
+		a:    inh(rootACL, false, 0644, ""), // stale I entry replaced
+		sub:  inh(rootACL, true, 0755, "group:wheel:r-------------:f------:allow"),
+		b:    inh(loadACL(t, sub), false, 0644, ""),
+		deep: inh(loadACL(t, sub), true, 0755, ""),
+		c:    inh(loadACL(t, deep), false, 0644, ""),
 	}
 	for p, want := range checks {
-		if got := loadACL(t, p).String(); got != want {
+		if got := loadACL(t, p).String(); got != strings.ReplaceAll(want, ",,", ",") {
 			t.Errorf("%s:\n got  %s\n want %s", p, got, want)
 		}
 	}
@@ -337,8 +342,9 @@ func TestIntegrationPlanReplace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	props := DetectProps(root)
 	newACL := append(mustACL(t, "user:root:rwxp:fd:allow"), rootInfo.ACL...)
-	plan, err := BuildPlan(rootInfo, newACL, ScopeReplace, DetectProps(root))
+	plan, err := BuildPlan(rootInfo, newACL, ScopeReplace, props)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,14 +356,19 @@ func TestIntegrationPlanReplace(t *testing.T) {
 			t.Errorf("%s:\n got  %s\n want %s", s.Path, got, s.New)
 		}
 	}
-	inhF := "user:root:rwxp----------:------I:allow,"
-	inhD := "user:root:rwxp----------:fd----I:allow,"
+	// "user:root:rwxp:fd:allow" inherited under the file system's rules
+	// (unchanged on ZFS; UFS strips the write bits and masks by the group
+	// mode) followed by the trivial entries for the child's own mode
+	inh := func(isDir bool, mode os.FileMode) string {
+		i, _ := InheritEntries(mustACL(t, "user:root:rwxp:fd:allow"), isDir, mode, props)
+		return i.String() + "," + TrivialFromMode(mode).String()
+	}
 	checks := map[string]string{
-		a:    inhF + TrivialFromMode(0644).String(), // explicit deny dropped
-		sub:  inhD + TrivialFromMode(0755).String(), // explicit group:wheel dropped
-		b:    inhF + TrivialFromMode(0644).String(), // group:wheel no longer inherited
-		deep: inhD + TrivialFromMode(0755).String(),
-		c:    inhF + TrivialFromMode(0600).String(), // trivial part follows the child's own mode
+		a:    inh(false, 0644), // explicit deny dropped
+		sub:  inh(true, 0755),  // explicit group:wheel dropped
+		b:    inh(false, 0644), // group:wheel no longer inherited
+		deep: inh(true, 0755),
+		c:    inh(false, 0600), // trivial part follows the child's own mode
 	}
 	for p, want := range checks {
 		if got := loadACL(t, p).String(); got != want {
@@ -570,9 +581,13 @@ func TestIntegrationPlanMulti(t *testing.T) {
 // the kernel derives (zfs_mode_compute) after setfacl.
 func TestIntegrationModeFromACLMatchesStat(t *testing.T) {
 	dir := nfs4TempDir(t)
-	if !DetectProps(dir).ZFS {
-		t.Skip("not ZFS")
-	}
+	checkDerivedModeMatchesStat(t, dir, DetectProps(dir))
+}
+
+// checkDerivedModeMatchesStat sets assorted ACLs on a file in dir and
+// compares DerivedMode with the mode the kernel recomputed (stat(2)).
+func checkDerivedModeMatchesStat(t *testing.T, dir string, props FSProps) {
+	t.Helper()
 	me, err := user.Current()
 	if err != nil {
 		t.Skip(err)
@@ -604,8 +619,8 @@ func TestIntegrationModeFromACLMatchesStat(t *testing.T) {
 			t.Fatal(err)
 		}
 		cur := loadACL(t, f)
-		if got, want := ModeFromACL(cur, fi.UID, fi.GID), st.Mode().Perm(); got != want {
-			t.Errorf("%s: ModeFromACL %04o, kernel %04o", s, got, want)
+		if got, want := DerivedMode(cur, fi.UID, fi.GID, props), st.Mode().Perm(); got != want {
+			t.Errorf("%s: DerivedMode %04o, kernel %04o", s, got, want)
 		}
 	}
 }

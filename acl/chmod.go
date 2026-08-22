@@ -39,7 +39,8 @@ func IsTrivial(a ACL) bool {
 // each of the nine mode bits the first non-inherit-only entry that mentions
 // the bit for the owner, the owning group or everyone decides. On ZFS a
 // user entry for the file's uid counts as owner@ and a group entry for the
-// file's gid as group@ (pass fileUID/fileGID; -1 disables the matching).
+// file's gid as group@ (pass fileUID/fileGID; -1 disables the matching,
+// which is what UFS does — see DerivedMode).
 func ModeFromACL(a ACL, fileUID, fileGID int) fs.FileMode {
 	const (
 		rU, wU, xU = 0400, 0200, 0100
@@ -101,6 +102,17 @@ func ModeFromACL(a ACL, fileUID, fileGID int) fs.FileMode {
 		}
 	}
 	return fs.FileMode(mode)
+}
+
+// DerivedMode is ModeFromACL under the file system semantics in props: ZFS
+// lets user:/group: entries for the file's own uid/gid stand in for
+// owner@/group@, UFS (acl_nfs4_sync_mode_from_acl) only looks at the
+// owner@/group@/everyone@ entries.
+func DerivedMode(a ACL, fileUID, fileGID int, props FSProps) fs.FileMode {
+	if !props.ZFS {
+		fileUID, fileGID = -1, -1
+	}
+	return ModeFromACL(a, fileUID, fileGID)
 }
 
 // Chmod returns the ACL the kernel leaves behind after chmod(2) to mode on
