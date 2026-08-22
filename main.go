@@ -66,7 +66,8 @@ with several paths the same ACL is edited for all of them. Exit status: 0, 1 err
 	flag.BoolVar(&o.recursive, "R", false, "with -chown: also change the ownership of all descendants")
 	flag.BoolVar(&o.json, "json", false, "non-interactive: JSON output for -n (ACLs), -effective and -audit")
 	fsSpec := flag.String("fs", "", "assume these file-system semantics instead of detecting them — for NFS client mounts, where the server decides: zfs[:ACLINHERIT[,ACLMODE]] (e.g. zfs:passthrough,groupmask) or ufs")
-	for _, w := range applyConfig(flag.CommandLine) {
+	fsRules, warnings := applyConfig(flag.CommandLine)
+	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "facl: warning:", w)
 	}
 	flag.Parse()
@@ -85,6 +86,9 @@ with several paths the same ACL is edited for all of them. Exit status: 0, 1 err
 	paths := flag.Args()
 	if len(paths) == 0 {
 		paths = []string{"."}
+	}
+	if o.fs == nil && len(fsRules) > 0 {
+		o.fs = fsRuleFor(fsRules, paths[0]) // config file: the rule for the first path
 	}
 	for _, path := range paths {
 		if o.templates || o.show != "" || o.deleteTemplate != "" || o.restore != "" {

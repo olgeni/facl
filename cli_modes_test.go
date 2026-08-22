@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -202,10 +203,11 @@ func TestCLIWhereDumpRestore(t *testing.T) {
 		t.Fatalf("where rc=%d\n%s", rc, out)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if !strings.HasPrefix(lines[0], "# user:daemon: 2 of 5 object(s) under "+root) || !strings.Contains(lines[0], "1 symlink(s) skipped") {
+	// a and b name daemon, sub names group daemon (daemon is in it); third column: effective access
+	if !strings.HasPrefix(lines[0], "# user:daemon: 3 of 5 object(s) under "+root) || !strings.Contains(lines[0], "1 symlink(s) skipped") {
 		t.Fatalf("where header: %q", lines[0])
 	}
-	if len(lines) != 3 || !strings.HasPrefix(lines[1], a+"\tuser:daemon:r") || !strings.HasPrefix(lines[2], b+"\tuser:daemon:r") {
+	if len(lines) != 4 || !strings.HasPrefix(lines[1], a+"\tuser:daemon:r") || !strings.HasPrefix(lines[2], sub+"\tgroup:daemon:-w") || !strings.HasPrefix(lines[3], b+"\tuser:daemon:r") || strings.Count(lines[1], "\t") != 2 {
 		t.Fatalf("where lines: %q", lines)
 	}
 	// -where -json
@@ -213,6 +215,22 @@ func TestCLIWhereDumpRestore(t *testing.T) {
 	var wd jsonWhereDoc
 	if rc != 0 || json.Unmarshal([]byte(out), &wd) != nil || wd.Query != "group:daemon" || wd.Examined != 5 || len(wd.Files) != 1 || wd.Files[0].Path != sub || len(wd.Skipped) != 1 {
 		t.Fatalf("where json rc=%d: %+v\n%s", rc, wd, out)
+	}
+	// -where user:NAME matches by identity: group entries and owner@ count, with the effective access
+	me, _ := user.Current()
+	rc, out = run(t, cliOptions{where: "user:daemon"}, "", root)
+	if rc != 0 || !strings.Contains(out, sub+"\tgroup:daemon:-w------------:-------:deny\t") { // daemon is in group daemon
+		t.Fatalf("where by group membership rc=%d\n%s", rc, out)
+	}
+	rc, out = run(t, cliOptions{where: "user:" + me.Username, json: true}, "", root)
+	var wm jsonWhereDoc
+	if rc != 0 || json.Unmarshal([]byte(out), &wm) != nil || len(wm.Files) != 5 { // I own everything: owner@ applies everywhere
+		t.Fatalf("where owner rc=%d: %d files\n%s", rc, len(wm.Files), out)
+	}
+	for _, f := range wm.Files {
+		if f.Granted == "" || f.Summary == "" || f.Entries[0].Tag != "owner@" {
+			t.Fatalf("where owner entry: %+v", f)
+		}
 	}
 	// -nontrivial
 	rc, out = run(t, cliOptions{nontrivial: true}, "", root)
@@ -249,7 +267,7 @@ func TestCLIWhereDumpRestore(t *testing.T) {
 	if rc, out := run(t, cliOptions{restore: snapFile}, "n\n"); rc != 2 || !strings.Contains(out, "Not applied") {
 		t.Fatalf("restore decline rc=%d\n%s", rc, out)
 	}
-	if rc, out := run(t, cliOptions{restore: snapFile, yes: true}, ""); rc != 0 || !strings.Contains(out, "Restored 2 path(s)") {
+	if rc, out := run(t, cliOptions{restore: snapFile, yes: true}, ""); rc != 0 || !strings.Contains(out, "Restored 2 change(s)") {
 		t.Fatalf("restore rc=%d\n%s", rc, out)
 	}
 	if got := mustLoad(t, a).ACL; got[0].String() != "user:daemon:r-------------:-------:allow" {
@@ -260,6 +278,38 @@ func TestCLIWhereDumpRestore(t *testing.T) {
 	}
 	if rc, _ := run(t, cliOptions{restore: snapFile, check: true}, ""); rc != 0 {
 		t.Fatal("restore check after restore should be 0")
+	}
+	// ownership is part of the snapshot: make it claim another of my groups for a
+	if len(strings.Fields(os.Getenv("SKIP"))) == 0 {
+		gids, _ := os.Getgroups()
+		other, cur := -1, mustLoad(t, a).GID
+		for _, g := range gids {
+			if g != cur {
+				other = g
+				break
+			}
+		}
+		if other >= 0 {
+			var s2 jsonListing
+			raw, _ := os.ReadFile(snapFile)
+			json.Unmarshal(raw, &s2)
+			for i := range s2.Files {
+				if s2.Files[i].Path == a {
+					s2.Files[i].GID = other
+				}
+			}
+			b2, _ := json.Marshal(s2)
+			os.WriteFile(snapFile, b2, 0644)
+			if rc, out := run(t, cliOptions{restore: snapFile, check: true}, ""); rc != 3 || !strings.Contains(out, "chown") {
+				t.Fatalf("restore check ownership rc=%d\n%s", rc, out)
+			}
+			if rc, out := run(t, cliOptions{restore: snapFile, yes: true}, ""); rc != 0 || !strings.Contains(out, "Restored 1 change(s)") {
+				t.Fatalf("restore ownership rc=%d\n%s", rc, out)
+			}
+			if mustLoad(t, a).GID != other {
+				t.Fatal("group not restored")
+			}
+		}
 	}
 	// not a snapshot
 	if rc, _ := run(t, cliOptions{restore: a}, ""); rc != 1 {

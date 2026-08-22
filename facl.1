@@ -207,6 +207,10 @@ cannot ask it (it otherwise assumes
 .Cm zfs:restricted,discard
 and says so); it works on any file system.
 Applies to the TUI and to every non-interactive mode.
+The configuration file can set it per path prefix
+.Pq Ql fs /mnt/nfs = zfs:passthrough,groupmask ,
+see
+.Sx FILES .
 .It Fl n
 Dry run: print what would be done and change nothing.
 Without
@@ -365,11 +369,32 @@ applied to each file's current mode;
 adds execute for directories and for files that already have an execute bit.
 Only the nine permission bits are handled.
 .It Fl where Ar principal
-Non-interactive: walk the paths and list every object whose ACL has an entry
+Non-interactive: walk the paths and list every object whose ACL has entries
+that apply to
+.Ar principal .
+For
+.Cm user:NAME
+that is the user's own entries, those of the groups the user is in,
+.Cm owner@
+where the user owns the object and
+.Cm group@
+where one of the user's groups does
+.Po
+.Cm everyone@
+is not listed, it applies to everybody, but it counts in the access shown
+.Pc ;
 for
-.Ar principal
-.Pq Cm user:NAME , Cm group:NAME , Cm owner@ , Cm group@ or Cm everyone@ :
-one line per match, the path, a tab, then the matching entries.
+.Cm group:NAME
+the group's entries and
+.Cm group@
+where it is the owning group;
+.Cm owner@ , group@
+and
+.Cm everyone@
+match those tags literally.
+One line per match: the path, a tab, the entries, and for a user or group
+another tab and the effective access they have there
+.Pq the same letters as Fl effective .
 Who still has access where, before an offboarding or a migration.
 .It Fl nontrivial
 Non-interactive: like
@@ -402,9 +427,11 @@ only previews,
 .Fl check
 exits 3 if anything differs
 .Pc .
+Ownership is restored as well
+.Pq one Xr chown 8 step per object whose owner or group differs; changing the owner needs root ;
+modes follow the ACL.
 Objects missing on disk are reported and skipped, objects not in the snapshot
-are left alone, and ownership and modes are not restored
-.Pq a differing owner is reported .
+are left alone.
 .It Fl audit
 For each directory, report descendants whose inherited entries are not what
 propagating the tree's current ACLs would give.
@@ -537,10 +564,23 @@ itself does not use
 .Fl M
 and has no such limit.
 .It Pa ~/.config/facl/config
-Configuration file: defaults for
+Configuration file
+.Pq Ev XDG_CONFIG_HOME , Ev FACL_CONFIG :
+one
+.Ql option = value
+per line, defaults for
 .Fl mouse
 and
-.Fl scope .
+.Fl scope ,
+and
+.Ql fs [PATH] = SEMANTICS
+for
+.Fl fs :
+with a
+.Ar PATH
+it applies to the (first) path given and everything below it, the longest
+matching prefix wins; without, everywhere.
+The command line overrides the file.
 .It Pa completions/
 Shell completions for zsh, bash and fish in the source distribution
 .Pq Pa _facl , facl.bash , facl.fish .

@@ -425,11 +425,19 @@ func btoi(b bool) int {
 	return 0
 }
 
-// runWhere lists the objects under paths whose ACL has an entry for the
-// -where principal, or (-nontrivial) a non-trivial ACL: one line per match,
-// path, a tab, then the matching entries comma-separated.
+// runWhere lists the objects under paths whose ACL has entries that apply
+// to the -where principal — for user:NAME: their own entries, those of the
+// groups they are in, owner@ where they own the object and group@ where
+// their group does (everyone@ is not listed, it applies to everybody, but
+// it counts in the effective result); for group:NAME: the group's entries
+// and group@ where it is the owning group; owner@/group@/everyone@: those
+// tags literally — or (-nontrivial) a non-trivial ACL. One line per match:
+// path, a tab, the entries, and for a user/group a tab and the effective
+// access they have there.
 func runWhere(o cliOptions, paths []string, props acl.FSProps, out io.Writer) int {
-	var want acl.Entry
+	var want acl.Entry // literal tag (owner@, group@, everyone@)
+	var id acl.Identity
+	byIdentity := false
 	query := "nontrivial"
 	if o.where != "" {
 		var err error
@@ -438,10 +446,34 @@ func runWhere(o cliOptions, paths []string, props acl.FSProps, out io.Writer) in
 			return 1
 		}
 		query = want.Principal()
+		if want.Tag.HasQualifier() {
+			if id, err = acl.IdentityFor(query); err != nil {
+				fmt.Fprintf(os.Stderr, "facl: -where %s: %v\n", query, err)
+				return 1
+			}
+			byIdentity = true
+		}
+	}
+	applies := func(fi *acl.FileInfo, e acl.Entry) bool {
+		if !byIdentity {
+			return e.SamePrincipal(want)
+		}
+		switch e.Tag {
+		case acl.TagUser:
+			return id.UID >= 0 && e.ID == id.UID
+		case acl.TagGroup:
+			return id.InGroup(e.ID)
+		case acl.TagOwner:
+			return id.UID >= 0 && fi.UID == id.UID
+		case acl.TagGroupObj:
+			return id.InGroup(fi.GID)
+		}
+		return false
 	}
 	type hit struct {
 		fi      acl.FileInfo
 		entries acl.ACL
+		granted acl.Perm
 	}
 	var hits []hit
 	examined := 0
@@ -451,7 +483,7 @@ func runWhere(o cliOptions, paths []string, props acl.FSProps, out io.Writer) in
 		var m acl.ACL
 		if o.where != "" {
 			for _, e := range fi.ACL {
-				if e.SamePrincipal(want) {
+				if applies(fi, e) {
 					m = append(m, e)
 				}
 			}
@@ -459,14 +491,22 @@ func runWhere(o cliOptions, paths []string, props acl.FSProps, out io.Writer) in
 			m = fi.ACL
 		}
 		if len(m) > 0 {
-			hits = append(hits, hit{*fi, m})
+			h := hit{fi: *fi, entries: m}
+			if byIdentity {
+				h.granted = acl.EffectiveAccess(fi.ACL, fi.UID, fi.GID, id, props.OwnerImplied()).Granted()
+			}
+			hits = append(hits, h)
 		}
 	})
 	done()
 	if o.json {
 		doc := jsonWhereDoc{FS: toJSONFS(props), Query: query, Examined: examined, Files: []jsonWhere{}, Skipped: nonNil(skipped), Errors: []string{}}
 		for _, h := range hits {
-			doc.Files = append(doc.Files, jsonWhere{Path: h.fi.Path, Type: kind(&h.fi), Entries: toJSONACL(h.entries)})
+			j := jsonWhere{Path: h.fi.Path, Type: kind(&h.fi), Entries: toJSONACL(h.entries)}
+			if byIdentity {
+				j.Granted, j.Summary = compact(h.granted.Short()), acl.Summary(h.granted)
+			}
+			doc.Files = append(doc.Files, j)
 		}
 		for _, e := range errs {
 			doc.Errors = append(doc.Errors, e.Error())
@@ -486,7 +526,11 @@ func runWhere(o cliOptions, paths []string, props acl.FSProps, out io.Writer) in
 		fmt.Fprintf(out, "# warning: %v\n", e)
 	}
 	for _, h := range hits {
-		fmt.Fprintf(out, "%s\t%s\n", h.fi.Path, h.entries.String())
+		if byIdentity {
+			fmt.Fprintf(out, "%s\t%s\t%s\n", h.fi.Path, h.entries.String(), h.granted.Short())
+		} else {
+			fmt.Fprintf(out, "%s\t%s\n", h.fi.Path, h.entries.String())
+		}
 	}
 	return 0
 }
@@ -511,11 +555,12 @@ func runDump(paths []string, props acl.FSProps, out io.Writer) int {
 	return 0
 }
 
-// runRestore brings the ACLs of the objects recorded by -dump back to the
-// snapshot: one step per object whose ACL differs, applied with the usual
-// diff-based setfacl edits. Ownership and modes are not restored (a
-// differing owner is reported). Objects missing on disk are reported and
-// skipped; objects not in the snapshot are left alone.
+// runRestore brings the objects recorded by -dump back to the snapshot:
+// one step per object whose ACL differs, applied with the usual diff-based
+// setfacl edits, and a chown step per object whose owner or group differs
+// (changing the owner needs root; the pre-flight says so). Modes follow the
+// ACL. Objects missing on disk are reported and skipped; objects not in the
+// snapshot are left alone.
 func runRestore(o cliOptions, out io.Writer, in io.Reader) int {
 	data, err := os.ReadFile(o.restore)
 	if err != nil {
@@ -558,11 +603,18 @@ func runRestore(o cliOptions, out io.Writer, in io.Reader) int {
 			plan.Errors = append(plan.Errors, fmt.Errorf("%s: %w; skipped", f.Path, err))
 			continue
 		}
-		if f.UID != fi.UID || f.GID != fi.GID {
-			plan.Errors = append(plan.Errors, fmt.Errorf("%s: owner is %s:%s now, was %s:%s in the snapshot (ownership is not restored)", f.Path, fi.Owner, fi.Group, f.Owner, f.Group))
-		}
 		want = props.Normalize(want, fi.IsDir)
 		plan.Steps = append(plan.Steps, acl.Step{Path: fi.Path, IsDir: fi.IsDir, UID: fi.UID, GID: fi.GID, Old: fi.ACL, New: want, Edit: acl.Diff(fi.ACL, want)})
+		if f.UID != fi.UID || f.GID != fi.GID {
+			c := acl.ChownStep{Path: fi.Path, UID: -1, GID: -1, OldUID: fi.UID, OldGID: fi.GID}
+			if f.UID != fi.UID {
+				c.UID = f.UID
+			}
+			if f.GID != fi.GID {
+				c.GID = f.GID
+			}
+			plan.Chowns = append(plan.Chowns, c)
+		}
 	}
 	for _, e := range errs {
 		plan.Errors = append(plan.Errors, e)
@@ -578,9 +630,9 @@ func runRestore(o cliOptions, out io.Writer, in io.Reader) int {
 	if o.dryRun {
 		return 0
 	}
-	n := len(plan.Changed())
+	n := len(plan.Changed()) + len(plan.Chowns)
 	if !o.yes {
-		fmt.Fprintf(out, "Restore %d path(s)? [y/N] ", n)
+		fmt.Fprintf(out, "Restore %d change(s)? [y/N] ", n)
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if s := strings.ToLower(strings.TrimSpace(line)); s != "y" && s != "yes" {
 			fmt.Fprintln(out, "Not applied.")
@@ -593,7 +645,7 @@ func runRestore(o cliOptions, out io.Writer, in io.Reader) int {
 		}
 		return 1
 	}
-	fmt.Fprintf(out, "Restored %d path(s).\n", n)
+	fmt.Fprintf(out, "Restored %d change(s).\n", n)
 	return 0
 }
 

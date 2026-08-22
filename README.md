@@ -205,10 +205,10 @@ facl -check -set|-from|-add|… path...   # dry run, exit 3 if anything would ch
 facl -effective user:bob,group:staff path...  # effective access table(s)
 facl -chmod 750 path...                 # what chmod would leave behind (or u+rwX, go-w, …)
 facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
-facl -where user:bob dir...             # every object under dir whose ACL names bob (path, tab, entries)
+facl -where user:bob dir...             # where bob has entries (his own, his groups', owner@/group@ where he owns) + his access there
 facl -nontrivial dir...                 # every object with a non-trivial ACL
 facl -dump dir... > acls.json           # JSON snapshot of every object's ACL (and type/mode/owner)
-facl -restore acls.json [-n|-y|-check]  # bring the ACLs back to the snapshot (or just compare: -check)
+facl -restore acls.json [-n|-y|-check]  # bring ACLs and ownership back to the snapshot (or just compare: -check)
 facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
 facl -show web-project | -delete-template web-project | -templates
 facl -audit [-fix [-n|-y]] dir...       # inheritance drift report (exit 3 if any) / repair
@@ -239,7 +239,8 @@ form) and `perm_names`/`flag_names`; `-effective` adds `identity` and a
 `entry_text`); `-audit` gives `reports` (`root`, `examined`, `clean`, `drifts`
 with `has`/`should_have`) and still exits 3 on drift; `-where`/`-nontrivial`
 give `query`, `examined`, `files` (`path`, `type`, `entries`), `skipped`,
-`errors`; `-dump` is the listing for whole trees (plus `skipped`, `errors`) and
+`errors`, and for a user/group `granted`/`summary` (the effective access
+there); `-dump` is the listing for whole trees (plus `skipped`, `errors`) and
 is what `-restore` reads. A path that is a symlink
 is followed (like `getfacl`/`setfacl` without `-h`); symlinks inside walked
 trees are skipped, never followed.
@@ -247,15 +248,22 @@ trees are skipped, never followed.
 ## Configuration and shell completions
 
 `~/.config/facl/config` (`$XDG_CONFIG_HOME/facl/config`, or `FACL_CONFIG`)
-holds defaults for the two options that make sense as defaults, one
+holds defaults for the few options that make sense as defaults, one
 `option = value` per line, `#` comments:
 
 ```
 mouse = on          # -mouse by default (m still toggles it)
 scope = propagate   # default -scope for -set
+fs /mnt/nfs = zfs:passthrough,groupmask   # -fs for paths under /mnt/nfs (the NFS server's semantics)
+fs /mnt/nas = ufs
+fs = zfs:restricted,discard                # optional: everywhere else
 ```
 
-Command-line flags override it; unknown keys are warned about, never fatal.
+`fs [PATH] = SEMANTICS` is the one that takes a path: it applies to the
+(first) path given and everything below it, the longest matching prefix wins,
+a bare `fs = …` applies everywhere, and `-fs` on the command line beats them
+all. Command-line flags override the file; unknown keys and bad values are
+warned about, never fatal.
 
 `completions/` has `_facl` (zsh, drop it into a `$fpath` directory),
 `facl.bash` (source it, or install as

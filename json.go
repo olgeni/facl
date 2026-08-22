@@ -53,7 +53,9 @@ type jsonListing struct {
 type jsonWhere struct {
 	Path    string      `json:"path"`
 	Type    string      `json:"type"`
-	Entries []jsonEntry `json:"entries"` // the matching entries (-where) or the whole ACL (-nontrivial)
+	Entries []jsonEntry `json:"entries"`           // the entries that apply to the principal (-where) or the whole ACL (-nontrivial)
+	Granted string      `json:"granted,omitempty"` // -where user:/group:: effective access of the principal here (short letters)
+	Summary string      `json:"summary,omitempty"` // ... in words
 }
 
 type jsonWhereDoc struct {

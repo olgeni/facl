@@ -9,12 +9,56 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/olgeni/facl/acl"
 )
 
 // configKeys are the options a config file may set defaults for. Everything
 // that would turn an interactive invocation into a non-interactive one (or
-// skip a confirmation) is deliberately left out.
-var configKeys = map[string]bool{"mouse": true, "scope": true}
+// skip a confirmation) is deliberately left out. "fs" is special: it takes
+// an optional path prefix ("fs /mnt/nfs = zfs:passthrough,groupmask") and
+// is resolved against the first path, see fsRule.
+var configKeys = map[string]bool{"mouse": true, "scope": true, "fs": true}
+
+// fsRule is an "fs [PREFIX] = SEMANTICS" line: the semantics to assume for
+// paths under Prefix ("" = everywhere). The longest matching prefix wins;
+// -fs on the command line beats them all.
+type fsRule struct {
+	Prefix string
+	Props  acl.FSProps
+	Spec   string
+}
+
+// fsRuleFor returns the -fs override the rules give for path (nil if none):
+// the rule with the longest prefix that is path itself or one of its
+// ancestors (paths are made absolute and cleaned first).
+func fsRuleFor(rules []fsRule, path string) *acl.FSProps {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	var best *fsRule
+	for i := range rules {
+		r := &rules[i]
+		p := r.Prefix
+		if p != "" {
+			if a, err := filepath.Abs(p); err == nil {
+				p = a
+			}
+			if abs != p && !strings.HasPrefix(abs, strings.TrimSuffix(p, "/")+"/") {
+				continue
+			}
+		}
+		if best == nil || len(p) > len(best.Prefix) {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	props := best.Props
+	return &props
+}
 
 // configPath returns the config file to read: $FACL_CONFIG, else
 // $XDG_CONFIG_HOME/facl/config, else ~/.config/facl/config.
@@ -57,8 +101,12 @@ func parseConfig(path string) (settings [][2]string, warnings []string, err erro
 			warnings = append(warnings, fmt.Sprintf("%s:%d: expected \"option = value\"", path, n))
 			continue
 		}
+		if k, prefix, hasPrefix := strings.Cut(key, " "); k == "fs" && hasPrefix {
+			// fs PREFIX = SEMANTICS
+			key, val = "fs", strings.TrimSpace(prefix)+"\x00"+val
+		}
 		if !configKeys[key] {
-			warnings = append(warnings, fmt.Sprintf("%s:%d: unknown option %q (allowed: mouse, scope)", path, n, key))
+			warnings = append(warnings, fmt.Sprintf("%s:%d: unknown option %q (allowed: mouse, scope, fs [PATH])", path, n, key))
 			continue
 		}
 		settings = append(settings, [2]string{key, val})
@@ -67,22 +115,36 @@ func parseConfig(path string) (settings [][2]string, warnings []string, err erro
 }
 
 // applyConfig sets the defaults from the config file on fl, before the
-// command line is parsed (so flags still win). A missing file is not an
-// error; anything else is reported as a warning, never fatal.
-func applyConfig(fl *flag.FlagSet) (warnings []string) {
+// command line is parsed (so flags still win), and returns the "fs" rules
+// (resolved per path later, see fsRuleFor). A missing file is not an error;
+// anything else is reported as a warning, never fatal.
+func applyConfig(fl *flag.FlagSet) (rules []fsRule, warnings []string) {
 	path := configPath()
 	if path == "" {
-		return nil
+		return nil, nil
 	}
 	settings, warnings, err := parseConfig(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return nil, nil
 		}
-		return append(warnings, fmt.Sprintf("config %s: %v", path, err))
+		return nil, append(warnings, fmt.Sprintf("config %s: %v", path, err))
 	}
 	for _, kv := range settings {
 		key, val := kv[0], kv[1]
+		if key == "fs" {
+			prefix, spec, _ := strings.Cut(val, "\x00")
+			if spec == "" && prefix != "" && !strings.Contains(val, "\x00") {
+				prefix, spec = "", prefix // "fs = SEMANTICS"
+			}
+			p, err := acl.ParseFSProps(spec)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("config %s: fs %s = %q: %v", path, prefix, spec, err))
+				continue
+			}
+			rules = append(rules, fsRule{Prefix: prefix, Props: p, Spec: spec})
+			continue
+		}
 		if f := fl.Lookup(key); f != nil {
 			if _, isBool := f.Value.(interface{ IsBoolFlag() bool }); isBool {
 				val = normalizeBool(val)
@@ -92,7 +154,7 @@ func applyConfig(fl *flag.FlagSet) (warnings []string) {
 			warnings = append(warnings, fmt.Sprintf("config %s: %s = %q: %v", path, key, val, err))
 		}
 	}
-	return warnings
+	return rules, warnings
 }
 
 // normalizeBool maps on/off/yes/no (any case) onto what strconv.ParseBool
