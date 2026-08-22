@@ -43,8 +43,26 @@ type jsonFile struct {
 }
 
 type jsonListing struct {
-	FS    jsonFS     `json:"filesystem"`
-	Files []jsonFile `json:"files"`
+	FS      jsonFS     `json:"filesystem"`
+	Files   []jsonFile `json:"files"`
+	Skipped []string   `json:"skipped,omitempty"` // -dump: symlinks inside the trees
+	Errors  []string   `json:"errors,omitempty"`  // -dump: unreadable paths
+}
+
+// jsonWhere is one match of -where / -nontrivial.
+type jsonWhere struct {
+	Path    string      `json:"path"`
+	Type    string      `json:"type"`
+	Entries []jsonEntry `json:"entries"` // the matching entries (-where) or the whole ACL (-nontrivial)
+}
+
+type jsonWhereDoc struct {
+	FS       jsonFS      `json:"filesystem"`
+	Query    string      `json:"query"` // the principal, or "nontrivial"
+	Examined int         `json:"examined"`
+	Files    []jsonWhere `json:"files"`
+	Skipped  []string    `json:"skipped"`
+	Errors   []string    `json:"errors"`
 }
 
 type jsonIdentity struct {
@@ -124,6 +142,21 @@ func toJSONEntry(e acl.Entry) jsonEntry {
 		}
 	}
 	return j
+}
+
+// fromJSONACL rebuilds an ACL from its JSON form (the text field is the
+// exact setfacl(1) entry).
+func fromJSONACL(js []jsonEntry) (acl.ACL, error) {
+	out := make(acl.ACL, 0, len(js))
+	for i, j := range js {
+		e, err := acl.ParseEntry(j.Text)
+		if err != nil {
+			return nil, fmt.Errorf("entry %d (%q): %w", i, j.Text, err)
+		}
+		acl.Resolve(&e)
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 func toJSONACL(a acl.ACL) []jsonEntry {

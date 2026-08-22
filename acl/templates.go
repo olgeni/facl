@@ -3,6 +3,7 @@ package acl
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,9 +109,38 @@ func readTemplate(name, path string) (*Template, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return parseTemplate(name, path, f)
+}
+
+// LoadACLFile reads an ACL from a file in template / getfacl(1) format
+// (comment lines ignored, one entry per line or comma-separated).
+func LoadACLFile(path string) (ACL, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	t, err := parseTemplate(path, path, f)
+	if err != nil {
+		return nil, err
+	}
+	return t.Entries, nil
+}
+
+// ParseACLText reads an ACL in template / getfacl(1) format from r (name is
+// used in errors).
+func ParseACLText(name string, r io.Reader) (ACL, error) {
+	t, err := parseTemplate(name, name, r)
+	if err != nil {
+		return nil, err
+	}
+	return t.Entries, nil
+}
+
+func parseTemplate(name, path string, r io.Reader) (*Template, error) {
 	t := &Template{Name: name, Path: path}
 	var body strings.Builder
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		switch {

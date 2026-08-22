@@ -338,6 +338,22 @@ func BuildPlanMultiProgress(targets []*FileInfo, newACL ACL, scope Scope, props 
 	if err := newACL.Validate(anyDir); err != nil {
 		return nil, err
 	}
+	return BuildPlanMultiFunc(targets, func(t *FileInfo) (ACL, error) {
+		if !t.IsDir {
+			return ForFile(newACL, t.Mode), nil
+		}
+		return newACL, nil
+	}, scope, props, progress)
+}
+
+// BuildPlanMultiFunc is BuildPlanMultiProgress with a per-target ACL:
+// newACLFor is called for each target with its current state (the -add/
+// -remove/-modify options edit every target's own ACL). Files get the ACL
+// as returned, so the function must not hand a file inheritance flags.
+func BuildPlanMultiFunc(targets []*FileInfo, newACLFor func(t *FileInfo) (ACL, error), scope Scope, props FSProps, progress Progress) (*Plan, error) {
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no targets")
+	}
 	type tp struct {
 		t    *FileInfo
 		plan *Plan
@@ -349,9 +365,9 @@ func BuildPlanMultiProgress(targets []*FileInfo, newACL ACL, scope Scope, props 
 		cb = func(n int, path string) { progress(total+n, path) }
 	}
 	for _, t := range targets {
-		a := newACL
-		if !t.IsDir {
-			a = ForFile(newACL, t.Mode)
+		a, err := newACLFor(t)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", t.Path, err)
 		}
 		p, err := BuildPlanProgress(t, a, scope, props, cb)
 		if p != nil {

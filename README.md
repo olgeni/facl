@@ -197,26 +197,50 @@ check would otherwise even treat them like allow entries.
 facl -n path...                         # print ACLs and file-system properties
 facl -n -set ACL [-scope S] path...     # dry run: print the setfacl commands, change nothing
 facl -set ACL [-scope S] [-y] path...   # print the plan and apply (asks unless -y)
-facl -effective user:bob path...        # effective access table
+facl -from /srv/model [-scope S] path...  # apply the ACL of another path
+facl -add ENTRIES [-at N] [-scope S] path...     # edit each path's own ACL: insert entries
+facl -remove user:bob,3 [-scope S] path...       # … remove by principal, index or full entry
+facl -modify user:bob:rwxp:fd:allow path...      # … setfacl -m style: replace or add (idempotent)
+facl -check -set|-from|-add|… path...   # dry run, exit 3 if anything would change, 0 if not
+facl -effective user:bob,group:staff path...  # effective access table(s)
 facl -chmod 750 path...                 # what chmod would leave behind (or u+rwX, go-w, …)
 facl [-n] -chown bob:staff [-R] path... # change ownership (alone or together with -set)
+facl -where user:bob dir...             # every object under dir whose ACL names bob (path, tab, entries)
+facl -nontrivial dir...                 # every object with a non-trivial ACL
+facl -dump dir... > acls.json           # JSON snapshot of every object's ACL (and type/mode/owner)
+facl -restore acls.json [-n|-y|-check]  # bring the ACLs back to the snapshot (or just compare: -check)
 facl -save web-project path             # save path's ACL as a template; -set @web-project applies it
-facl -templates                         # list templates
+facl -show web-project | -delete-template web-project | -templates
 facl -audit [-fix [-n|-y]] dir...       # inheritance drift report (exit 3 if any) / repair
-facl -json [-n|-effective ID|-audit] path... # the same three reports as one JSON document
+facl -json [-n|-effective ID|-audit|-where P|-nontrivial] path...  # the reports as one JSON document
 ```
 
 `ACL` is in `setfacl(1)` syntax (`user:bob:rwxp:fd:allow,owner@:full_set::allow,…`),
-`-scope` is `this` (default), `propagate` or `replace`. The dry run prints a
-shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
+`@NAME` for a saved template, `@file:PATH` (or `@/…`, `@./…`) for a file in
+template/`getfacl` format — keep ACLs in your configuration repo — and `@-`
+for the same on stdin. `-scope` is `this` (default), `propagate` or `replace`.
+The dry run prints a shell-pasteable script (`setfacl … - <<'EOF' … EOF`).
 
-`-json` emits one document: `filesystem` (`zfs`, `aclinherit`, `aclmode`) plus
+For scripting: `-add`/`-remove`/`-modify` edit *each target's own* ACL (so
+`facl -modify user:bob:rwxp:fd:allow -scope propagate /srv/www` grants bob on
+the tree without having to restate the whole ACL, and files in a mixed
+selection get the entries without inheritance flags); `-modify` and `-remove`
+are idempotent; `-check` turns any apply mode — and `-restore` — into an
+"is anything to do?" probe with exit status 3/0 for Ansible-style *changed*
+reporting; exit statuses are 0 ok, 1 error, 2 declined, 3 changes pending /
+drift.
+
+`-json` emits one document: `filesystem` (`zfs`, `aclinherit`, `aclmode`, on
+NFS `nfs` and `assumed`) plus
 `files` (`path`, `type`, `mode`, `owner`, `group`, `uid`, `gid`, `acl`), each
 entry as `tag`, `name`, `id`, `perms`, `flags`, `type`, `text` (the `setfacl`
 form) and `perm_names`/`flag_names`; `-effective` adds `identity` and a
 `permissions` list (`perm`, `short`, `verdict`, `granted`, `entry`,
 `entry_text`); `-audit` gives `reports` (`root`, `examined`, `clean`, `drifts`
-with `has`/`should_have`) and still exits 3 on drift. A path that is a symlink
+with `has`/`should_have`) and still exits 3 on drift; `-where`/`-nontrivial`
+give `query`, `examined`, `files` (`path`, `type`, `entries`), `skipped`,
+`errors`; `-dump` is the listing for whole trees (plus `skipped`, `errors`) and
+is what `-restore` reads. A path that is a symlink
 is followed (like `getfacl`/`setfacl` without `-h`); symlinks inside walked
 trees are skipped, never followed.
 

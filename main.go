@@ -16,13 +16,43 @@ const version = "1.3.0"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: facl [path ...]\n       facl -n [-set ACL] [-scope S] path ...      (dry run: print the setfacl commands)\n       facl -set ACL [-scope S] [-y] path ...     (apply non-interactively)\n       facl -effective user:NAME path ...         (print effective access)\n       facl -chmod MODE path ...                  (print what chmod would leave)\n       facl [-n] -chown USER[:GROUP] [-R] path ... (change ownership)\n       facl -save NAME path | facl -templates       (templates; -set @NAME applies one)\n       facl -audit [-fix [-n|-y]] dir ...          (inheritance drift report / repair)\n       facl -json [-n | -effective ID | -audit] path ...  (machine-readable output)\n\nInteractive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to \".\";\nwith several paths the same ACL is edited for all of them.\n\n")
+		fmt.Fprintf(os.Stderr, `usage: facl [-mouse] [-fs SEMANTICS] [path ...]
+       facl -n [-set ACL] [-scope S] path ...        (dry run: print the setfacl commands)
+       facl -set ACL|@NAME|@file:F|@- [-scope S] [-y|-check] path ...   (apply an ACL)
+       facl -from PATH [-scope S] [-y|-check] path ...   (apply PATH's ACL)
+       facl -add E|-remove S|-modify E [-at N] [-scope S] [-y|-check] path ...  (edit each ACL)
+       facl -effective user:NAME[,group:NAME...] path ... (effective access)
+       facl -chmod MODE path ...                     (what chmod would leave)
+       facl [-n] -chown USER[:GROUP] [-R] path ...   (change ownership)
+       facl -where PRINCIPAL | -nontrivial dir ...   (find ACL entries in a tree)
+       facl -dump dir ... > F | facl -restore F [-n|-y|-check]  (snapshot / restore ACLs)
+       facl -save NAME path | -show NAME | -delete-template NAME | -templates
+       facl -audit [-fix [-n|-y]] dir ...            (inheritance drift report / repair)
+       facl -json [-n | -effective ID | -audit | -where P | -nontrivial] path ...
+
+Interactive NFSv4 ACL editor (getfacl/setfacl front-end). path defaults to ".";
+with several paths the same ACL is edited for all of them. Exit status: 0, 1 error,
+2 declined, 3 changes pending (-check) or drift (-audit).
+
+`)
 		flag.PrintDefaults()
 	}
 	showVersion := flag.Bool("version", false, "print version and exit")
 	mouse := flag.Bool("mouse", false, "enable mouse support in the TUI (click/wheel; hold shift to select text); m toggles it at runtime")
 	var o cliOptions
-	flag.StringVar(&o.set, "set", "", "non-interactive: ACL to apply, in setfacl(1) syntax (e.g. 'user:bob:rwxp:fd:allow,owner@:full_set::allow,...') or @NAME for a saved template")
+	flag.StringVar(&o.set, "set", "", "non-interactive: ACL to apply, in setfacl(1) syntax (e.g. 'user:bob:rwxp:fd:allow,owner@:full_set::allow,...'), @NAME for a saved template, @file:PATH for a file in getfacl/template format, @- for the same on stdin")
+	flag.StringVar(&o.from, "from", "", "non-interactive: apply the ACL of PATH to the paths (like -set with that ACL)")
+	flag.StringVar(&o.add, "add", "", "non-interactive: add ENTRIES (setfacl syntax, comma-separated) to each path's own ACL at position -at; files get them without inheritance flags")
+	flag.StringVar(&o.remove, "remove", "", "non-interactive: remove from each path's own ACL: entry indexes, principals (user:NAME, group:NAME, owner@, group@, everyone@: all their entries) or full entries, comma-separated")
+	flag.StringVar(&o.modify, "modify", "", "non-interactive: like setfacl -m on each path's own ACL: each ENTRY replaces the entry with the same principal, type and inheritance flags, or is added at -at")
+	flag.IntVar(&o.at, "at", 0, "with -add/-modify: index at which new entries are inserted (0 = first, the safe place for a deny; the kernel stops at the first matching entry)")
+	flag.BoolVar(&o.check, "check", false, "with -set/-from/-add/-remove/-modify/-restore: dry run that exits 3 if anything would change, 0 if nothing would (for scripts and configuration management)")
+	flag.StringVar(&o.where, "where", "", "non-interactive: list every object under the paths whose ACL has an entry for PRINCIPAL (user:NAME, group:NAME, owner@, group@, everyone@): path, tab, the entries")
+	flag.BoolVar(&o.nontrivial, "nontrivial", false, "non-interactive: list every object under the paths whose ACL is not the trivial one for its mode")
+	flag.BoolVar(&o.dump, "dump", false, "non-interactive: print a JSON snapshot (type, mode, owner, ACL) of every object under the paths; -restore reads it")
+	flag.StringVar(&o.restore, "restore", "", "non-interactive: bring the ACLs of the objects recorded in the -dump snapshot FILE back to it (asks unless -y; -n previews; -check exits 3 if anything differs)")
+	flag.StringVar(&o.show, "show", "", "non-interactive: print the saved template NAME")
+	flag.StringVar(&o.deleteTemplate, "delete-template", "", "non-interactive: delete the saved template NAME")
 	flag.StringVar(&o.save, "save", "", "non-interactive: save the ACL of the (first) path as template NAME (use 'yank' for the paste register)")
 	flag.BoolVar(&o.templates, "templates", false, "non-interactive: list saved templates")
 	flag.BoolVar(&o.audit, "audit", false, "non-interactive: report descendants whose inherited entries drifted from what the tree's ACLs would propagate (exit 3 if any)")
@@ -30,7 +60,7 @@ func main() {
 	flag.StringVar(&o.scope, "scope", "this", "with -set, on directories: this | propagate | replace")
 	flag.BoolVar(&o.dryRun, "n", false, "dry run: print the setfacl commands (or, without -set, the current ACLs) and change nothing")
 	flag.BoolVar(&o.yes, "y", false, "with -set: apply without asking")
-	flag.StringVar(&o.effective, "effective", "", "non-interactive: print the effective access of user:NAME or group:NAME")
+	flag.StringVar(&o.effective, "effective", "", "non-interactive: print the effective access of user:NAME or group:NAME (several, comma-separated)")
 	flag.StringVar(&o.chmod, "chmod", "", "non-interactive: print the ACL a chmod to MODE would leave behind")
 	flag.StringVar(&o.chown, "chown", "", "non-interactive: change ownership (USER, :GROUP or USER:GROUP), alone or with -set")
 	flag.BoolVar(&o.recursive, "R", false, "with -chown: also change the ownership of all descendants")
@@ -57,6 +87,9 @@ func main() {
 		paths = []string{"."}
 	}
 	for _, path := range paths {
+		if o.templates || o.show != "" || o.deleteTemplate != "" || o.restore != "" {
+			break // these modes take no paths
+		}
 		if _, err := os.Stat(path); err != nil {
 			fmt.Fprintln(os.Stderr, "facl:", err)
 			os.Exit(1)

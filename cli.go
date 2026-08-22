@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -15,36 +16,64 @@ import (
 
 // cliOptions are the non-interactive flags.
 type cliOptions struct {
-	set       string // ACL to apply (setfacl syntax)
-	scope     string
-	dryRun    bool
-	yes       bool
-	effective string
-	chmod     string
-	chown     string       // USER, :GROUP or USER:GROUP
-	recursive bool         // -R: chown descendants too
-	save      string       // save the first path's ACL as this template
-	templates bool         // list templates
-	audit     bool         // report inheritance drift under each path
-	fix       bool         // with -audit: repair it (propagate)
-	json      bool         // -json: machine-readable output for -n, -effective, -audit
-	fs        *acl.FSProps // -fs: assume these semantics instead of detecting them (nil: detect)
+	set            string // ACL to apply (setfacl syntax)
+	scope          string
+	dryRun         bool
+	yes            bool
+	effective      string
+	chmod          string
+	chown          string       // USER, :GROUP or USER:GROUP
+	recursive      bool         // -R: chown descendants too
+	save           string       // save the first path's ACL as this template
+	templates      bool         // list templates
+	audit          bool         // report inheritance drift under each path
+	fix            bool         // with -audit: repair it (propagate)
+	json           bool         // -json: machine-readable output for -n, -effective, -audit
+	fs             *acl.FSProps // -fs: assume these semantics instead of detecting them (nil: detect)
+	add            string       // -add ENTRIES: edit each target's own ACL
+	at             int          // -at N: where -add/-modify insert (0 = first)
+	remove         string       // -remove SPECS: indexes, principals or entries, comma-separated
+	modify         string       // -modify ENTRIES: replace same principal/type/flags (setfacl -m)
+	from           string       // -from PATH: apply PATH's ACL
+	check          bool         // -check: dry run, exit 3 if anything would change
+	where          string       // -where PRINCIPAL: list objects whose ACL names it
+	nontrivial     bool         // -nontrivial: list objects with a non-trivial ACL
+	dump           bool         // -dump: JSON snapshot of every object under the paths
+	restore        string       // -restore FILE: bring the ACLs back to a -dump snapshot
+	show           string       // -show NAME: print a template
+	deleteTemplate string       // -delete-template NAME
 }
 
 func (o cliOptions) nonInteractive() bool {
-	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates || o.audit || o.json
+	return o.set != "" || o.effective != "" || o.chmod != "" || o.chown != "" || o.dryRun || o.save != "" || o.templates || o.audit || o.json ||
+		o.add != "" || o.remove != "" || o.modify != "" || o.from != "" || o.check || o.where != "" || o.nontrivial || o.dump || o.restore != "" || o.show != "" || o.deleteTemplate != ""
 }
 
-// resolveSet turns the -set argument into an ACL: "@NAME" loads a template,
-// anything else is parsed as setfacl syntax.
-func resolveSet(spec string) (acl.ACL, error) {
-	if strings.HasPrefix(spec, "@") {
-		t, err := acl.LoadTemplate(strings.TrimPrefix(spec, "@"))
-		if err != nil {
-			return nil, err
+// edits returns the -add/-remove/-modify options as Edits.
+func (o cliOptions) edits() (acl.Edits, error) {
+	e := acl.Edits{At: o.at}
+	var err error
+	if o.add != "" {
+		if e.Add, err = parseEntries(o.add); err != nil {
+			return e, fmt.Errorf("-add: %w", err)
 		}
-		return t.Entries, nil
 	}
+	if o.modify != "" {
+		if e.Modify, err = parseEntries(o.modify); err != nil {
+			return e, fmt.Errorf("-modify: %w", err)
+		}
+	}
+	if o.remove != "" {
+		for _, s := range strings.Split(o.remove, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				e.Remove = append(e.Remove, s)
+			}
+		}
+	}
+	return e, nil
+}
+
+func parseEntries(spec string) (acl.ACL, error) {
 	a, err := acl.ParseACL(spec)
 	if err != nil {
 		return nil, err
@@ -53,6 +82,27 @@ func resolveSet(spec string) (acl.ACL, error) {
 		acl.Resolve(&a[i])
 	}
 	return a, nil
+}
+
+// resolveSet turns the -set argument into an ACL: "@NAME" loads a template,
+// "@file:PATH" (or "@/…", "@./…", "@../…") a file in template/getfacl format,
+// "@-" the same from stdin, anything else is parsed as setfacl syntax.
+func resolveSet(spec string, in io.Reader) (acl.ACL, error) {
+	switch {
+	case spec == "@-":
+		return acl.ParseACLText("stdin", in)
+	case strings.HasPrefix(spec, "@file:"):
+		return acl.LoadACLFile(strings.TrimPrefix(spec, "@file:"))
+	case strings.HasPrefix(spec, "@/"), strings.HasPrefix(spec, "@./"), strings.HasPrefix(spec, "@../"):
+		return acl.LoadACLFile(spec[1:])
+	case strings.HasPrefix(spec, "@"):
+		t, err := acl.LoadTemplate(strings.TrimPrefix(spec, "@"))
+		if err != nil {
+			return nil, err
+		}
+		return t.Entries, nil
+	}
+	return parseEntries(spec)
 }
 
 // parseChown resolves "USER", ":GROUP" or "USER:GROUP" to ids (-1 = keep).
@@ -98,9 +148,54 @@ func ttyProgress() (acl.Progress, func()) {
 
 // runCLI executes the non-interactive modes; it returns an exit status.
 func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
-	if o.json && (o.set != "" || o.chmod != "" || o.chown != "" || o.save != "" || o.templates || o.fix) {
-		fmt.Fprintln(os.Stderr, "facl: -json is only available with -n, -effective and -audit")
+	if o.json && (o.set != "" || o.chmod != "" || o.chown != "" || o.save != "" || o.templates || o.fix ||
+		o.add != "" || o.remove != "" || o.modify != "" || o.from != "" || o.restore != "" || o.show != "" || o.deleteTemplate != "") {
+		fmt.Fprintln(os.Stderr, "facl: -json is only available with -n, -effective, -audit, -where, -nontrivial and -dump")
 		return 1
+	}
+	if o.check {
+		o.dryRun = true
+	}
+	if n := btoi(o.set != "") + btoi(o.from != "") + btoi(o.add != "" || o.remove != "" || o.modify != ""); n > 1 {
+		fmt.Fprintln(os.Stderr, "facl: -set, -from and -add/-remove/-modify are mutually exclusive")
+		return 1
+	}
+	// modes that do not take paths
+	switch {
+	case o.templates:
+		ts, err := acl.ListTemplates()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		dir, _ := acl.StateDir()
+		fmt.Fprintf(out, "# templates in %s (use with -set @NAME)\n", dir)
+		for _, t := range ts {
+			fmt.Fprintf(out, "%-16s %3d entries  %s  %s\n", t.Name, len(t.Entries), t.Saved.Format("2006-01-02 15:04"), t.From)
+		}
+		return 0
+	case o.show != "":
+		t, err := acl.LoadTemplate(o.show)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		fmt.Fprintf(out, "# template %s: %d entries, from %s", t.Name, len(t.Entries), t.From)
+		if !t.Saved.IsZero() {
+			fmt.Fprintf(out, ", saved %s", t.Saved.Format("2006-01-02 15:04"))
+		}
+		fmt.Fprintf(out, " (%s)\n", t.Path)
+		fmt.Fprint(out, t.Entries.Lines())
+		return 0
+	case o.deleteTemplate != "":
+		if err := acl.DeleteTemplate(o.deleteTemplate); err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		fmt.Fprintf(out, "Deleted template %q.\n", o.deleteTemplate)
+		return 0
+	case o.restore != "":
+		return runRestore(o, out, in)
 	}
 	infos, err := acl.LoadMany(paths)
 	if err != nil {
@@ -165,18 +260,10 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			}
 		}
 		return status
-	case o.templates:
-		ts, err := acl.ListTemplates()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "facl:", err)
-			return 1
-		}
-		dir, _ := acl.StateDir()
-		fmt.Fprintf(out, "# templates in %s (use with -set @NAME)\n", dir)
-		for _, t := range ts {
-			fmt.Fprintf(out, "%-16s %3d entries  %s  %s\n", t.Name, len(t.Entries), t.Saved.Format("2006-01-02 15:04"), t.From)
-		}
-		return 0
+	case o.where != "" || o.nontrivial:
+		return runWhere(o, paths, props, out)
+	case o.dump:
+		return runDump(paths, props, out)
 	case o.save != "":
 		path, err := acl.SaveTemplate(o.save, targets[0].ACL, targets[0])
 		if err != nil {
@@ -186,15 +273,21 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		fmt.Fprintf(out, "Saved the ACL of %s as template %q: %s\n", targets[0].Path, o.save, path)
 		return 0
 	case o.effective != "":
-		id, err := acl.IdentityFor(o.effective)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "facl:", err)
-			return 1
+		var ids []acl.Identity
+		for _, spec := range strings.Split(o.effective, ",") {
+			id, err := acl.IdentityFor(strings.TrimSpace(spec))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "facl:", err)
+				return 1
+			}
+			ids = append(ids, id)
 		}
 		if o.json {
 			doc := jsonEffectiveDoc{FS: toJSONFS(props), Files: []jsonEffective{}}
-			for _, fi := range targets {
-				doc.Files = append(doc.Files, toJSONEffective(fi, id, props.OwnerImplied()))
+			for _, id := range ids {
+				for _, fi := range targets {
+					doc.Files = append(doc.Files, toJSONEffective(fi, id, props.OwnerImplied()))
+				}
 			}
 			if err := writeJSON(out, doc); err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)
@@ -202,8 +295,10 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			}
 			return 0
 		}
-		for _, fi := range targets {
-			printEffective(out, fi, id, props.OwnerImplied())
+		for _, id := range ids {
+			for _, fi := range targets {
+				printEffective(out, fi, id, props.OwnerImplied())
+			}
 		}
 		return 0
 	case o.chmod != "":
@@ -223,15 +318,29 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			fmt.Fprintf(out, "# mode derived from that ACL: %04o\n", acl.DerivedMode(res, fi.UID, fi.GID, props))
 		}
 		return 0
-	case o.set != "" || o.chown != "":
+	case o.set != "" || o.from != "" || o.add != "" || o.remove != "" || o.modify != "" || o.chown != "":
 		scope, err := parseScope(o.scope)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "facl:", err)
 			return 1
 		}
 		plan := &acl.Plan{Props: props}
-		if o.set != "" {
-			newACL, err := resolveSet(o.set)
+		edits, err := o.edits()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		switch {
+		case o.set != "" || o.from != "":
+			var newACL acl.ACL
+			if o.set != "" {
+				newACL, err = resolveSet(o.set, in)
+			} else {
+				var fi *acl.FileInfo
+				if fi, err = acl.Load(o.from); err == nil {
+					newACL = fi.ACL
+				}
+			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "facl:", err)
 				return 1
@@ -239,10 +348,16 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 			prog, done := ttyProgress()
 			plan, err = acl.BuildPlanMultiProgress(targets, newACL, scope, props, prog)
 			done()
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "facl:", err)
-				return 1
-			}
+		case !edits.Empty():
+			prog, done := ttyProgress()
+			plan, err = acl.BuildPlanMultiFunc(targets, func(t *acl.FileInfo) (acl.ACL, error) {
+				return edits.Apply(t.ACL, t.IsDir)
+			}, scope, props, prog)
+			done()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
 		}
 		if o.chown != "" {
 			uid, gid, err := parseChown(o.chown)
@@ -257,6 +372,9 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		printPlan(out, plan, scope, props, targets[0])
 		if plan.Empty() {
 			return 0
+		}
+		if o.check {
+			return 3
 		}
 		if o.dryRun {
 			return 0
@@ -298,6 +416,185 @@ func runCLI(o cliOptions, paths []string, out io.Writer, in io.Reader) int {
 		}
 		return 0
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// runWhere lists the objects under paths whose ACL has an entry for the
+// -where principal, or (-nontrivial) a non-trivial ACL: one line per match,
+// path, a tab, then the matching entries comma-separated.
+func runWhere(o cliOptions, paths []string, props acl.FSProps, out io.Writer) int {
+	var want acl.Entry
+	query := "nontrivial"
+	if o.where != "" {
+		var err error
+		if want, err = acl.PrincipalEntry(o.where); err != nil {
+			fmt.Fprintf(os.Stderr, "facl: -where %q: use user:NAME, group:NAME, owner@, group@ or everyone@\n", o.where)
+			return 1
+		}
+		query = want.Principal()
+	}
+	type hit struct {
+		fi      acl.FileInfo
+		entries acl.ACL
+	}
+	var hits []hit
+	examined := 0
+	prog, done := ttyProgress()
+	skipped, errs := acl.Walk(paths, prog, func(fi *acl.FileInfo) {
+		examined++
+		var m acl.ACL
+		if o.where != "" {
+			for _, e := range fi.ACL {
+				if e.SamePrincipal(want) {
+					m = append(m, e)
+				}
+			}
+		} else if !acl.IsTrivial(fi.ACL) {
+			m = fi.ACL
+		}
+		if len(m) > 0 {
+			hits = append(hits, hit{*fi, m})
+		}
+	})
+	done()
+	if o.json {
+		doc := jsonWhereDoc{FS: toJSONFS(props), Query: query, Examined: examined, Files: []jsonWhere{}, Skipped: nonNil(skipped), Errors: []string{}}
+		for _, h := range hits {
+			doc.Files = append(doc.Files, jsonWhere{Path: h.fi.Path, Type: kind(&h.fi), Entries: toJSONACL(h.entries)})
+		}
+		for _, e := range errs {
+			doc.Errors = append(doc.Errors, e.Error())
+		}
+		if err := writeJSON(out, doc); err != nil {
+			fmt.Fprintln(os.Stderr, "facl:", err)
+			return 1
+		}
+		return 0
+	}
+	fmt.Fprintf(out, "# %s: %d of %d object(s) under %s", query, len(hits), examined, strings.Join(paths, " "))
+	if len(skipped) > 0 {
+		fmt.Fprintf(out, ", %d symlink(s) skipped", len(skipped))
+	}
+	fmt.Fprintln(out)
+	for _, e := range errs {
+		fmt.Fprintf(out, "# warning: %v\n", e)
+	}
+	for _, h := range hits {
+		fmt.Fprintf(out, "%s\t%s\n", h.fi.Path, h.entries.String())
+	}
+	return 0
+}
+
+// runDump prints a JSON snapshot (the -n -json listing) of every object
+// under paths; -restore reads it back.
+func runDump(paths []string, props acl.FSProps, out io.Writer) int {
+	doc := jsonListing{FS: toJSONFS(props), Files: []jsonFile{}}
+	prog, done := ttyProgress()
+	skipped, errs := acl.Walk(paths, prog, func(fi *acl.FileInfo) {
+		doc.Files = append(doc.Files, toJSONFile(fi))
+	})
+	done()
+	doc.Skipped = skipped
+	for _, e := range errs {
+		doc.Errors = append(doc.Errors, e.Error())
+	}
+	if err := writeJSON(out, doc); err != nil {
+		fmt.Fprintln(os.Stderr, "facl:", err)
+		return 1
+	}
+	return 0
+}
+
+// runRestore brings the ACLs of the objects recorded by -dump back to the
+// snapshot: one step per object whose ACL differs, applied with the usual
+// diff-based setfacl edits. Ownership and modes are not restored (a
+// differing owner is reported). Objects missing on disk are reported and
+// skipped; objects not in the snapshot are left alone.
+func runRestore(o cliOptions, out io.Writer, in io.Reader) int {
+	data, err := os.ReadFile(o.restore)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "facl:", err)
+		return 1
+	}
+	var doc jsonListing
+	if err := json.Unmarshal(data, &doc); err != nil || len(doc.Files) == 0 {
+		fmt.Fprintf(os.Stderr, "facl: %s: not a facl -dump snapshot (%v)\n", o.restore, err)
+		return 1
+	}
+	paths := make([]string, 0, len(doc.Files))
+	for _, f := range doc.Files {
+		paths = append(paths, f.Path)
+	}
+	props := acl.ResolveProps(paths[0], o.fs)
+	infos, errs := acl.LoadBatched(paths)
+	cur := map[string]*acl.FileInfo{}
+	for i := range infos {
+		cur[infos[i].Path] = &infos[i]
+	}
+	plan := &acl.Plan{Props: props}
+	var first *acl.FileInfo
+	missing := 0
+	for _, f := range doc.Files {
+		fi, ok := cur[f.Path]
+		if !ok {
+			missing++
+			continue
+		}
+		if first == nil {
+			first = fi
+		}
+		if f.Type != kind(fi) {
+			plan.Errors = append(plan.Errors, fmt.Errorf("%s: is a %s now, was a %s in the snapshot; skipped", f.Path, kind(fi), f.Type))
+			continue
+		}
+		want, err := fromJSONACL(f.ACL)
+		if err != nil {
+			plan.Errors = append(plan.Errors, fmt.Errorf("%s: %w; skipped", f.Path, err))
+			continue
+		}
+		if f.UID != fi.UID || f.GID != fi.GID {
+			plan.Errors = append(plan.Errors, fmt.Errorf("%s: owner is %s:%s now, was %s:%s in the snapshot (ownership is not restored)", f.Path, fi.Owner, fi.Group, f.Owner, f.Group))
+		}
+		want = props.Normalize(want, fi.IsDir)
+		plan.Steps = append(plan.Steps, acl.Step{Path: fi.Path, IsDir: fi.IsDir, UID: fi.UID, GID: fi.GID, Old: fi.ACL, New: want, Edit: acl.Diff(fi.ACL, want)})
+	}
+	for _, e := range errs {
+		plan.Errors = append(plan.Errors, e)
+	}
+	fmt.Fprintf(out, "# restore from %s: %d object(s) in the snapshot, %d missing on disk\n", o.restore, len(doc.Files), missing)
+	printPlan(out, plan, acl.ScopeThisOnly, props, first)
+	if plan.Empty() {
+		return 0
+	}
+	if o.check {
+		return 3
+	}
+	if o.dryRun {
+		return 0
+	}
+	n := len(plan.Changed())
+	if !o.yes {
+		fmt.Fprintf(out, "Restore %d path(s)? [y/N] ", n)
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		if s := strings.ToLower(strings.TrimSpace(line)); s != "y" && s != "yes" {
+			fmt.Fprintln(out, "Not applied.")
+			return 2
+		}
+	}
+	if errs := plan.Execute(nil); len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintln(os.Stderr, "facl:", e)
+		}
+		return 1
+	}
+	fmt.Fprintf(out, "Restored %d path(s).\n", n)
+	return 0
 }
 
 func kind(fi *acl.FileInfo) string {
@@ -359,7 +656,7 @@ func printPlan(out io.Writer, p *acl.Plan, scope acl.Scope, props acl.FSProps, r
 		for _, line := range strings.Split(strings.TrimRight(changed[0].New.Lines(), "\n"), "\n") {
 			fmt.Fprintf(out, "#   %s\n", strings.TrimSpace(line))
 		}
-		if changed[0].Path == root.Path {
+		if root != nil && changed[0].Path == root.Path {
 			fmt.Fprintf(out, "# mode after apply (derived from the ACL by the kernel): %04o\n", acl.DerivedMode(changed[0].New, root.UID, root.GID, props))
 		}
 	} else if len(p.Chowns) == 0 {

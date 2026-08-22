@@ -17,8 +17,30 @@
 .Nm
 .Fl set Ar acl
 .Op Fl scope Ar scope
-.Op Fl y
+.Op Fl y | Fl check
 .Ar path ...
+.Nm
+.Fl from Ar path
+.Op Fl scope Ar scope
+.Op Fl y | Fl check
+.Ar path ...
+.Nm
+.Op Fl add Ar entries
+.Op Fl remove Ar specs
+.Op Fl modify Ar entries
+.Op Fl at Ar n
+.Op Fl scope Ar scope
+.Op Fl y | Fl check
+.Ar path ...
+.Nm
+.Fl where Ar principal | Fl nontrivial
+.Ar dir ...
+.Nm
+.Fl dump
+.Ar dir ...
+.Nm
+.Fl restore Ar file
+.Op Fl n | Fl y | Fl check
 .Nm
 .Op Fl n
 .Fl chown Ar spec
@@ -36,11 +58,15 @@
 .Ar dir ...
 .Nm
 .Fl json
-.Op Fl n | Fl effective Ar principal | Fl audit
+.Op Fl n | Fl effective Ar principal | Fl audit | Fl where Ar principal | Fl nontrivial
 .Ar path ...
 .Nm
 .Fl save Ar name
 .Ar path
+.Nm
+.Fl show Ar name
+.Nm
+.Fl delete-template Ar name
 .Nm
 .Fl templates
 .Nm
@@ -202,6 +228,83 @@ The plan is printed and, unless
 or
 .Fl y
 is given, confirmed on standard input.
+.Pp
+.Ar acl
+may also be
+.Cm @file\&: Ns Ar path
+(a file in template /
+.Xr getfacl 1
+format: comment lines ignored, one entry per line or comma-separated;
+.Cm @/ Ns Ar path ,
+.Cm @./ Ns Ar path
+and
+.Cm @../ Ns Ar path
+are taken as files too) or
+.Cm @-
+(the same read from standard input).
+.It Fl from Ar path
+Non-interactive: apply the ACL of
+.Ar path
+to the paths, exactly like
+.Fl set
+with that ACL (files get it without inheritance flags).
+.It Fl add Ar entries
+Non-interactive: insert
+.Ar entries
+.Pq setfacl syntax, comma-separated
+into each path's own ACL at position
+.Fl at ;
+on regular files inheritance flags are stripped and inherit-only entries
+dropped, so one command can target files and directories.
+With
+.Fl scope
+on directories the edited ACL is then propagated like
+.Fl set .
+.It Fl remove Ar specs
+Non-interactive: remove from each path's own ACL the entries named by the
+comma-separated
+.Ar specs :
+an entry index
+.Pq as printed by Fl n ,
+a principal
+.Pq Cm user:NAME , Cm group:NAME , Cm owner@ , Cm group@ , Cm everyone@ : every entry for it ,
+or the full text of an entry
+.Pq exact match .
+A principal or entry that matches nothing is not an error, so removing is
+idempotent; an index out of range is.
+.It Fl modify Ar entries
+Non-interactive, like
+.Xr setfacl 1
+.Fl m
+on each path's own ACL: every entry replaces the first existing entry with the
+same principal, type
+.Pq allow/deny
+and inheritance flags, keeping its position; with no such entry it is inserted
+at
+.Fl at .
+This is the idempotent way to grant or change someone's permissions.
+.It Fl at Ar n
+With
+.Fl add
+and
+.Fl modify :
+the index at which new entries are inserted, 0
+.Pq the default
+being first.
+The kernel stops at the first matching entry, so first is the safe place for a
+deny.
+.It Fl check
+With
+.Fl set ,
+.Fl from ,
+.Fl add ,
+.Fl remove ,
+.Fl modify
+and
+.Fl restore :
+a dry run that exits 3 if anything would change and 0 if nothing would, for
+scripts and configuration management
+.Pq run with Fl check , act only on 3 .
 .It Fl scope Ar scope
 With
 .Fl set
@@ -242,6 +345,8 @@ Print the effective access of
 for each path: for each permission bit the first non-inherit-only entry that
 matches decides, otherwise the bit is not granted; owner-implied bits and
 superuser privilege are reported as such.
+.Pp
+Several principals may be given, comma-separated.
 .It Fl chmod Ar mode
 Print the ACL a
 .Xr chmod 2
@@ -259,6 +364,47 @@ applied to each file's current mode;
 .Li X
 adds execute for directories and for files that already have an execute bit.
 Only the nine permission bits are handled.
+.It Fl where Ar principal
+Non-interactive: walk the paths and list every object whose ACL has an entry
+for
+.Ar principal
+.Pq Cm user:NAME , Cm group:NAME , Cm owner@ , Cm group@ or Cm everyone@ :
+one line per match, the path, a tab, then the matching entries.
+Who still has access where, before an offboarding or a migration.
+.It Fl nontrivial
+Non-interactive: like
+.Fl where ,
+for every object whose ACL is not the trivial one for its mode
+.Pq the whole ACL is printed .
+.It Fl dump
+Non-interactive: print a JSON snapshot of every object under the paths
+.Pq path, type, mode, owner, group, ACL ,
+the
+.Fl n Fl json
+listing extended to whole trees, plus
+.Li skipped
+symlinks and
+.Li errors .
+.It Fl restore Ar file
+Non-interactive: bring the ACLs of the objects recorded in the
+.Fl dump
+snapshot
+.Ar file
+back to it, with the usual diff-based
+.Xr setfacl 1
+edits: one step per object whose ACL differs, previewed, then applied after
+confirmation
+.Po
+.Fl y
+skips it,
+.Fl n
+only previews,
+.Fl check
+exits 3 if anything differs
+.Pc .
+Objects missing on disk are reported and skipped, objects not in the snapshot
+are left alone, and ownership and modes are not restored
+.Pq a differing owner is reported .
 .It Fl audit
 For each directory, report descendants whose inherited entries are not what
 propagating the tree's current ACLs would give.
@@ -276,15 +422,36 @@ Save the ACL of
 .Ar path
 as template
 .Ar name .
+.It Fl show Ar name
+Print the saved template
+.Ar name
+.Pq its entries, provenance and file .
+.It Fl delete-template Ar name
+Delete the saved template
+.Ar name .
 .It Fl templates
 List saved templates.
 .It Fl json
 With
 .Fl n ,
-.Fl effective
+.Fl effective ,
+.Fl audit ,
+.Fl where
 or
-.Fl audit :
-print one JSON document instead of text.
+.Fl nontrivial :
+print one JSON document instead of text
+.Pq Fl dump always does .
+.Fl where
+and
+.Fl nontrivial
+give
+.Li query ,
+.Li examined ,
+.Li files
+.Pq Li path , type , entries ,
+.Li skipped
+and
+.Li errors .
 The listing has
 .Li filesystem
 .Po
@@ -381,7 +548,9 @@ Shell completions for zsh, bash and fish in the source distribution
 .Sh EXIT STATUS
 0 on success, 1 on error, 2 when an apply was declined at the prompt, 3 when
 .Fl audit
-found drift.
+found drift or
+.Fl check
+found something to change.
 .Sh EXAMPLES
 Edit the ACL of a directory interactively:
 .Pp
