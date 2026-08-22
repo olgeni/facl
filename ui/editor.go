@@ -92,7 +92,7 @@ func (ed *editor) Update(msg tea.Msg) editorAction {
 	}
 	ed.errMsg = ""
 	switch km.String() {
-	case "esc":
+	case "esc", "q":
 		return actCancel
 	case "ctrl+s", "f10":
 		return ed.confirm()
@@ -392,7 +392,7 @@ func (ed *editor) View() string {
 	if ed.errMsg != "" {
 		b.WriteString("\n  " + styleErr.Render(ed.errMsg) + "\n")
 	}
-	b.WriteString("\n" + helpLine("↑↓/tab", "move", "←→", "column / value", "space", "toggle", "ctrl+s", "OK", "esc", "cancel"))
+	b.WriteString("\n" + helpLine("↑↓/tab", "move", "←→", "column / value", "space", "toggle", "ctrl+s", "OK", "esc/q", "cancel"))
 	return lipgloss.NewStyle().MaxWidth(ed.width).Render(b.String())
 }
 

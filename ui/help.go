@@ -37,7 +37,7 @@ Main screen
                  select it, click it again to edit, wheel scrolls; in the
                  editor click checkboxes/radios/OK/Cancel; hold shift to
                  select text while the mouse is on
-  ?              this help            q / ctrl+c   quit
+  ?              this help            q/esc/^C     quit
   ctrl+z         suspend (fg to come back)
 
 Permission Entry editor
@@ -134,7 +134,7 @@ var keymapSections = []struct {
 		{"h", "this key map"},
 		{"?", "full help"},
 		{"ctrl+z", "suspend"},
-		{"q / ctrl+c", "quit"},
+		{"q / esc / ctrl+c", "quit"},
 	}},
 	{"Entry editor", []keyDesc{
 		{"↑/↓", "move"},
@@ -142,12 +142,12 @@ var keymapSections = []struct {
 		{"←/→", "column or value"},
 		{"space / enter", "toggle / activate"},
 		{"ctrl+s / f10", "OK"},
-		{"esc", "cancel"},
+		{"esc / q", "cancel"},
 	}},
 	{"Other screens", []keyDesc{
 		{"↑/↓", "scroll"},
 		{"enter", "confirm / act"},
-		{"esc", "back"},
+		{"esc / q", "back"},
 	}},
 }
 
