@@ -12,7 +12,7 @@ import (
 	"github.com/olgeni/facl/ui"
 )
 
-const version = "1.4.0"
+const version = "1.4.1"
 
 func main() {
 	flag.Usage = func() {
