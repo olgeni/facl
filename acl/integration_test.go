@@ -208,6 +208,12 @@ func TestIntegrationDetectProps(t *testing.T) {
 	if np := DetectProps(filepath.Join(dir, "no-such-file")); np.ZFS {
 		t.Fatalf("missing path detected as ZFS: %v", np)
 	}
+	// zfs get reads "." as a dataset name, not a path: DetectProps must
+	// pass an absolute path or the properties silently become the defaults.
+	t.Chdir(dir)
+	if rp := DetectProps("."); rp != p {
+		t.Fatalf("DetectProps(\".\") = %v, want %v (absolute path)", rp, p)
+	}
 }
 
 func TestIntegrationDiffApply(t *testing.T) {

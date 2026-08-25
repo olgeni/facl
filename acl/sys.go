@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -173,6 +174,13 @@ func DetectProps(path string) FSProps {
 		return UFS
 	}
 	p := ZFSDefaults
+	// zfs(8) takes an argument for a mount point only when it contains a
+	// slash: "." or "dir" is read as a dataset name ("self reference" /
+	// "dataset does not exist") and the lookup would silently fall back
+	// to the defaults.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	out, err := exec.Command(ZFSCmd, "get", "-H", "-o", "property,value", "aclinherit,aclmode", path).Output()
 	if err != nil {
 		return p
